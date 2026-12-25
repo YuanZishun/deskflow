@@ -38,7 +38,7 @@
 
 ### 1 · 原生窗口
 
-- 默认构建仍使用 Widgets。添加 `-DBUILD_QUICK_UI=ON` 编译 Quick，运行时加 `--quick`。原 QApplication、单例激活和 /Volumes 检查保留。Quick 在启动键鼠前才请求 macOS 辅助功能权限，关闭主窗结束桌面进程，服务模式沿用原策略。
+- 构建时添加 `-DBUILD_QUICK_UI=ON` 编译 Quick。仅在启用 Quick 的 macOS 应用包中，双击 `Deskflow.app` 默认进入新版，兼容 `--quick`，可用 `--widgets` 进入经典界面。关闭 Quick 构建选项时保留原 Widgets 入口。原 QApplication、单例激活和 /Volumes 检查保留。Quick 在启动键鼠前才请求 macOS 辅助功能权限，关闭主窗结束桌面进程，服务模式沿用原策略。
 - 真实手动路径使用 CoreProcess、Settings、ServerConfig、NetworkMonitor 和 IPC。旧端只在用户明确确认未知 SHA-256 指纹后写入对应信任库。未启用 TLS 或指纹验证时拒绝启动。外部配置不作改写。
 - macOS arm64，Qt 6.10.3，CMake 3.31.10，Ninja 1.13.2，OpenSSL 3.6.3。Release 构建 Deskflow 和 deskflow-core，验证无 Quick 构建的 --help 与同包二进制。QuickControllerTests 通过，离屏渲染 1010、640、380 三档，覆盖深浅主题、手动地址校验、禁用指纹校验拒启、改名和设置持久化。
 - 暂未验证具有系统辅助功能授权时的实际跨机输入、Windows 服务、Linux 及 macOS 实机连接。不授予系统权限，不读取或改写日用配置。
@@ -125,7 +125,7 @@ mkdir -p dist
 zsh deploy/mac/package-quick-test.zsh "$D/mac15-package/Deskflow.app" dist/Deskflow-Quick-new.zip
 ```
 
-启动脚本把配置、状态、缓存写到自身旁边的 TestProfile。每台机器都从同一个原始包单独解压，勿共享本机私钥。去掉 --quick 使用同包 Widgets 或在新目录以 -DBUILD_QUICK_UI=OFF 构建。两种入口使用同一个单实例限制。
+将 ZIP 解压到内置盘，退出正在运行的 Deskflow，再双击 `Deskflow.app`。应用沿用同目录中已有的 `TestProfile`，新安装默认使用 `~/Library/Application Support/Deskflow Quick`，不修改日用版配置。每台机器独立解压并保管私钥。同包的 Widgets 与 Quick 共用测试配置及单实例限制。回退时先退出应用，再从所在目录运行 `./Deskflow.app/Contents/MacOS/Deskflow --widgets`。
 
 ## 首次本机验证记录（启用自动打包前）
 
@@ -134,5 +134,5 @@ zsh deploy/mac/package-quick-test.zsh "$D/mac15-package/Deskflow.app" dist/Deskf
 - [x] OSXClipboardTests 使用系统提供的临时唯一粘贴板，不清空日用剪贴板，5 项通过。QuickSessionTests 在两套临时配置上使用真实双向 TLS 和独立控制器进程，覆盖两种角色、信任落盘、拒绝输入权限、旧端指纹拒绝后再确认、文本投送与撤销。仅键鼠服务边界使用独立 IPC 子进程夹具。未把客户端或服务端的测试输出当成真实硬件验证。
 - [x] Qt Quick 九页三档宽度、三机配置渲染、焦点反馈和快捷键事件队列通过。全量 qmllint 和 git diff --check 通过。构建使用的 clang-format 对原有 OSXKeyState.cpp 的静态映射表格式有意见，保留原表未改，新增文件及该文件修改范围检查通过。
 - [x] 已安装并重新解压 ZIP，签名深度检查、两个二进制的版本命令、目录样本比对均通过。包中没有 TestProfile、PEM 或信任库。离屏加载解压包的 Qt 框架和 QML modules，QuickControllerTests 6 项通过。动态库跟踪显示由 SDK 补充的只有 QtTest 和离屏平台插件。
-- [ ] 最新版的真实 Cocoa 主窗尚未独立启动。发现此前的 NativePreview 正在运行，隔离脚本拦截了第二个实例，保留了原窗口。上一次迭代已验证过原生窗口启动，不能代替本次验证。
+- [ ] 本轮保留了正在运行的 NativePreview 实例，未单独验证新版 Cocoa 主窗。实机验收时需确认双击直接进入 Quick，`--widgets` 可回退，旧测试配置和全新配置均与日用版隔离。
 - [ ] 实际键鼠注入、跨机连接、控制目标、系统剪贴板互通与投送期间输入响应仍需双机。双目标同边分区的实机回程需要第三台。Windows、Linux、Intel Mac 及其他 macOS 版本未验证。详见 [双机验收手册](QtQuick-Two-Macs.md)。

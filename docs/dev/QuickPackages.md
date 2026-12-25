@@ -4,11 +4,17 @@
 
 | 目标 | 文件 | 启动方式 |
 | --- | --- | --- |
-| macOS 15+，Apple Silicon | Deskflow-Quick-macOS-arm64.zip | 解压至内置盘，执行 Deskflow-Quick.command |
+| macOS 15+，Apple Silicon | Deskflow-Quick-macOS-arm64.zip | 解压至内置盘，双击 Deskflow.app |
 | Fedora 45，Intel / AMD | 名称含 fc45 和 x86_64 的 RPM | 使用 dnf 安装，启动 Deskflow Quick |
 | Fedora 45，ARM64 | 名称含 fc45 和 aarch64 的 RPM | 使用 dnf 安装，启动 Deskflow Quick |
 
 不创建 Release，不写 PR、Issue 或评论，不使用个人密钥。在工作流仅存在于功能分支时，需通过 push 触发，也可重跑已存在的运行。GitHub 的手动触发入口要求默认分支包含该工作流。
+
+## macOS 启动与升级
+
+先退出正在运行的 Deskflow，解压后双击 **Deskflow.app** 即可进入新版。首次安装默认使用 `~/Library/Application Support/Deskflow Quick`。从旧测试包升级时，请在原 `Deskflow-Quick` 目录里只替换 `Deskflow.app`，保留旁边的个人 `TestProfile`，应用会继续使用它。两种情况都与日用版 Deskflow 的配置隔离。
+
+如需经典界面，先退出应用，再从包含 `Deskflow.app` 的目录运行 `./Deskflow.app/Contents/MacOS/Deskflow --widgets`。同包的两个界面共用测试配置。原有 `--quick` 参数仍可使用。
 
 ## Fedora 安装
 

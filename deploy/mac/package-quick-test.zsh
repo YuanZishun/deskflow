@@ -24,7 +24,6 @@ stage="$(mktemp -d "${TMPDIR:-/private/tmp}/deskflow-check.XXXXXXXX")"
 package="$stage/Deskflow-Quick"
 mkdir -p "$package/投送样本/子目录" "$package/投送样本/空文件夹"
 /usr/bin/ditto "$app" "$package/Deskflow.app"
-/usr/bin/install -m 700 "$root/Deskflow-Quick.command" "$package/Deskflow-Quick.command"
 cp "$root/../../docs/dev/QtQuick-Two-Macs.md" "$package/双机验收.md"
 printf 'Deskflow · A → B\n中文路径 · 12345\n' > "$package/投送样本/子目录/校验.txt"
 for i in {1..320}; do
@@ -35,8 +34,7 @@ done > "$package/投送样本/翻页测试.txt"
 /usr/bin/ditto -x -k "$stage/package.zip" "$stage/check"
 unpacked="$stage/check/Deskflow-Quick"
 /usr/bin/codesign --verify --deep --strict "$unpacked/Deskflow.app"
-[[ -x "$unpacked/Deskflow-Quick.command" && ! -e "$unpacked/TestProfile" ]]
-/bin/zsh -n "$unpacked/Deskflow-Quick.command"
+[[ -x "$unpacked/Deskflow.app/Contents/MacOS/Deskflow" && ! -e "$unpacked/TestProfile" ]]
 /usr/bin/cmp "$root/../../docs/dev/QtQuick-Two-Macs.md" "$unpacked/双机验收.md"
 /usr/bin/diff -r "$package/投送样本" "$unpacked/投送样本"
 if [[ "${DESKFLOW_QUICK_SMOKE_TEST:-0}" == 1 ]]; then
@@ -67,6 +65,9 @@ if [[ "${DESKFLOW_QUICK_SMOKE_TEST:-0}" == 1 ]]; then
   unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH
   "$contents/MacOS/Deskflow" --version
   "$contents/MacOS/deskflow-core" --version
+  "$contents/MacOS/Deskflow" --help > "$stage/help.txt"
+  grep -Fq -- '--widgets' "$stage/help.txt" || fail "Missing classic interface option."
+  grep -Fq 'default: Qt Quick' "$stage/help.txt" || fail "Unexpected default interface."
   "$contents/MacOS/Deskflow" --quick-smoke-test 2>&1 | tee "$stage/smoke.log"
   grep -Fq 'Deskflow Quick ready' "$stage/smoke.log" || fail "Missing QA smoke test marker."
 fi

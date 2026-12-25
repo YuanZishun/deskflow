@@ -19,6 +19,9 @@
 #ifdef DESKFLOW_QUICK_UI
 #include "gui/quick/QuickWindow.h"
 #include <QTemporaryDir>
+#ifdef Q_OS_MACOS
+#include "gui/quick/MacQuickProfile.h"
+#endif
 #endif
 
 #include <QApplication>
@@ -74,8 +77,12 @@ int main(int argc, char *argv[])
   parser.addOption(versionOption);
   parser.addOption(resetOption);
 #ifdef DESKFLOW_QUICK_UI
-  const QCommandLineOption quickOption("quick", "Open the Qt Quick interface (default: Widgets)");
+  const QCommandLineOption quickOption("quick", "Open the Qt Quick interface");
   parser.addOption(quickOption);
+#ifdef Q_OS_MACOS
+  const QCommandLineOption widgetsOption("widgets", "Open the classic interface (default: Qt Quick)");
+  parser.addOption(widgetsOption);
+#endif
 #ifndef Q_OS_WIN
   const QCommandLineOption smokeOption(
       "quick-smoke-test", "Check packaged Quick pages and exit without starting sharing"
@@ -85,7 +92,13 @@ int main(int argc, char *argv[])
 #endif
   parser.parse(QCoreApplication::arguments());
   bool quick = false;
-#ifdef DESKFLOW_QUICK_UI
+#if defined(DESKFLOW_QUICK_UI) && defined(Q_OS_MACOS)
+  if (parser.isSet(quickOption) && parser.isSet(widgetsOption)) {
+    qCritical("Choose either --quick or --widgets.");
+    return s_exitArgs;
+  }
+  quick = !parser.isSet(widgetsOption);
+#elif defined(DESKFLOW_QUICK_UI)
   quick = parser.isSet(quickOption);
 #endif
 
@@ -106,9 +119,6 @@ int main(int argc, char *argv[])
   }
 #endif
 
-  // Construct I18N before creating any application windows.
-  QTextStream(stdout) << "initial language: " << I18N::currentLanguage() << '\n';
-
   if (parser.isSet(helpOption)) {
     QTextStream(stdout) << kHeader << QStringLiteral("  %1\n\n").arg(kAppDescription)
                         << parser.helpText().replace(QApplication::applicationFilePath(), kAppId);
@@ -119,6 +129,15 @@ int main(int argc, char *argv[])
     QTextStream(stdout) << kHeader << kCopyright << Qt::endl;
     return s_exitSuccess;
   }
+
+#if defined(DESKFLOW_QUICK_UI) && defined(Q_OS_MACOS)
+  // Set the profile before I18N first reads Settings. The core inherits it.
+  if (!configureMacQuickProfile(app.applicationDirPath())) {
+    QMessageBox::critical(nullptr, kAppName, QObject::tr("Could not open the Deskflow Quick profile."));
+    return EXIT_FAILURE;
+  }
+#endif
+  QTextStream(stdout) << "initial language: " << I18N::currentLanguage() << '\n';
 
   const auto shmId = QStringLiteral("%1-gui").arg(kAppId);
   // Create a shared memory segment with a unique key

@@ -62,7 +62,8 @@ jobs:
         run: |
           {
             echo "### [Download macOS arm64 ZIP]($DOWNLOAD)"
-            echo 'Extract on the internal disk and run `Deskflow-Quick.command`. Local test signature only.'
+            echo 'Quit Deskflow, extract the ZIP on the internal disk and double-click `Deskflow.app` to open Quick. Local test signature only.'
+            echo 'The app reuses an adjacent `TestProfile` or defaults to `~/Library/Application Support/Deskflow Quick`. Use `--widgets` for the classic interface.'
             echo
             echo 'SHA-256'
             cat dist/*.zip.sha256

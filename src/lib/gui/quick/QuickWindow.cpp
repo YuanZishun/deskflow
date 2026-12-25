@@ -59,7 +59,11 @@ int runQuickWindow(QApplication &app, const QString &socketName)
   QQmlApplicationEngine engine;
   auto *window = loadQuickWindow(engine, controller);
   if (!window) {
+#ifdef Q_OS_MACOS
+    qCritical("Failed to load the Quick window. Restart with --widgets for the classic interface.");
+#else
     qCritical("Failed to load the Quick window. Restart without --quick for the classic interface.");
+#endif
     return EXIT_FAILURE;
   }
 

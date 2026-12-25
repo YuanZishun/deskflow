@@ -6,6 +6,9 @@
 
 #include "gui/quick/QuickController.h"
 #include "gui/quick/QuickWindow.h"
+#ifdef Q_OS_MACOS
+#include "gui/quick/MacQuickProfile.h"
+#endif
 
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
@@ -39,6 +42,29 @@ private Q_SLOTS:
           "fe80::1"})
       QVERIFY2(!QuickController::validAddress(input), input);
   }
+
+#ifdef Q_OS_MACOS
+  void macProfileSelection()
+  {
+    const auto package = m_dir.filePath("Deskflow-Quick");
+    const auto executable = package + "/Deskflow.app/Contents/MacOS";
+    const auto data = m_dir.filePath("Application Support");
+    const auto standard = data + "/Deskflow Quick";
+    const auto previous = package + "/TestProfile";
+    QCOMPARE(macQuickProfilePath(executable, data), standard);
+    QVERIFY(QDir().mkpath(previous + "/config/Deskflow"));
+    QCOMPARE(macQuickProfilePath(executable, data), standard);
+    QFile config(previous + "/config/Deskflow/Deskflow.conf");
+    QVERIFY(config.open(QIODevice::WriteOnly));
+    config.close();
+    const auto owner = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+    QVERIFY(QFile::setPermissions(previous, owner));
+    QCOMPARE(macQuickProfilePath(executable, data), previous);
+    QCOMPARE(macQuickProfilePath("/Applications/Deskflow.app/Contents/MacOS", data), standard);
+    QVERIFY(QFile::setPermissions(previous, owner | QFile::WriteGroup));
+    QCOMPARE(macQuickProfilePath(executable, data), standard);
+  }
+#endif
 
   void secureDefaults()
   {
