@@ -9,6 +9,7 @@
 #include "gui/core/NetworkMonitor.h"
 
 #include <QNetworkDatagram>
+#include <QNetworkProxy>
 #include <QRegularExpression>
 #include <QUuid>
 #include <algorithm>
@@ -50,6 +51,8 @@ bool onLink(const QNetworkDatagram &packet, const QList<QNetworkInterface> &inte
 
 Discovery::Discovery(QObject *parent) : QObject(parent)
 {
+  // Multicast discovery is local to each selected LAN interface.
+  m_socket.setProxy(QNetworkProxy::NoProxy);
   connect(&m_heartbeat, &QTimer::timeout, this, &Discovery::expire);
   connect(&m_heartbeat, &QTimer::timeout, this, &Discovery::publish);
   m_resumeRead.setSingleShot(true);

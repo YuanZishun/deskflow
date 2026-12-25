@@ -12,6 +12,8 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QNetworkProxy>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -26,6 +28,38 @@ class PairingTests : public QObject
   Q_OBJECT
 
 private Q_SLOTS:
+  void lanSocketsIgnoreDesktopHttpProxy()
+  {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto pem = directory.filePath("local.pem");
+    deskflow::generatePemSelfSignedCert(pem);
+    const auto oldProxy = QNetworkProxy::applicationProxy();
+    const auto restore = qScopeGuard([&] { QNetworkProxy::setApplicationProxy(oldProxy); });
+    const QNetworkProxy desktop(QNetworkProxy::HttpCachingProxy, "127.0.0.1", 1);
+    QNetworkProxy::setApplicationProxy(desktop);
+    for (const auto &host :
+         {"192.168.71.1", "10.1.2.3", "172.16.0.2", "169.254.2.3", "desk", "Mac.local", "192.0.2.7",
+          "external.example"}) {
+      Pairing pairing(directory.path());
+      QVERIFY(pairing.listen("local", pem, QHostAddress::Null));
+      bool observed = false;
+      connect(&pairing, &Pairing::changed, &pairing, [&] {
+        if (!pairing.busy())
+          return;
+        const auto *socket = pairing.findChild<QTcpSocket *>();
+        pairing.stop(); // Inspect the prepared socket without contacting any host.
+        QVERIFY(socket);
+        const bool external = QString(host) == "192.0.2.7" || QString(host) == "external.example";
+        QCOMPARE(socket->proxy().type(), external ? QNetworkProxy::DefaultProxy : QNetworkProxy::NoProxy);
+        observed = true;
+      });
+      QVERIFY(!pairing.pair(host, 24802, "123456"));
+      QVERIFY(observed);
+      QCOMPARE(QNetworkProxy::applicationProxy(), desktop);
+    }
+  }
+
   void limitAttemptsAndRetry()
   {
     QTemporaryDir a, b;

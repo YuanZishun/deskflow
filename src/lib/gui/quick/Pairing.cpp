@@ -12,6 +12,7 @@
 
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QNetworkProxy>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -98,6 +99,8 @@ QByteArray Pairing::Peer::fingerprint() const
 
 Pairing::Pairing(const QString &directory) : m_directory(directory)
 {
+  // Accept connections on the local interface, never via a SOCKS BIND request.
+  m_listener.setProxy(QNetworkProxy::NoProxy);
   m_expiry.setSingleShot(true);
   m_expiry.setTimerType(Qt::PreciseTimer);
   m_expiry.setInterval(kLifetime);
@@ -342,6 +345,8 @@ void Pairing::watch(QTcpSocket *socket)
   connect(socket, &QTcpSocket::errorOccurred, this, [this, socket](QAbstractSocket::SocketError error) {
     if (error == QAbstractSocket::ConnectionRefusedError)
       release(socket, tr("对方拒绝连接，请检查目标地址、允许被发现和配对端口。"));
+    else if (error == QAbstractSocket::UnsupportedSocketOperationError)
+      release(socket, tr("当前网络或代理不支持该连接，请输入对方的局域网 IPv4 地址。"));
     else if (error != QAbstractSocket::RemoteHostClosedError)
       release(socket, tr("无法联系对方 · %1").arg(socket->errorString()));
   });
@@ -454,6 +459,13 @@ bool Pairing::connectTo(Peer remote, const QString &password, const QJsonObject 
     return fail(tr("本机证书不可用，请检查系统时间和证书有效期。"));
 
   auto *socket = new QTcpSocket(this);
+  // Desktop HTTP proxies cannot carry this peer protocol. Some Qt backends
+  // also ignore CIDR entries in NO_PROXY. Scope the choice to this socket:
+  // non-local DNS names and public addresses keep the configured proxy policy.
+  const QHostAddress ip(remote.host);
+  if (ip.isPrivateUse() || ip.isLoopback() || ip.isLinkLocal() ||
+      (ip.isNull() && (!remote.host.contains('.') || remote.host.endsWith(".local", Qt::CaseInsensitive))))
+    socket->setProxy(QNetworkProxy::NoProxy);
   m_outgoing = socket;
   watch(socket);
   connect(socket, &QTcpSocket::connected, this, [this, socket, remote, password, command] {
