@@ -90,6 +90,20 @@ private Q_SLOTS:
     QVERIFY(!controller.startServer());
   }
 
+  void repeatedPairingFailuresAreReported()
+  {
+    QuickController controller;
+    QSignalSpy failures(&controller, &QuickController::pairingFailed);
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+      QVERIFY(!controller.pair("not a host", 24802, "123456"));
+      QCOMPARE(failures.size(), attempt);
+      QVERIFY(!controller.pairing());
+      QVERIFY(!controller.pairingError().isEmpty());
+      QVERIFY(!controller.pairingError().contains("123456"));
+    }
+    QVERIFY(!controller.preferLocalKeyboard("192.0.2.5"));
+  }
+
   void window()
   {
     QuickController controller;

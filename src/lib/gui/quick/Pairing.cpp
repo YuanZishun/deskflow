@@ -245,6 +245,7 @@ void Pairing::exchangeIdentity(
   QList<Peer> peers;
   auto file = std::make_shared<QSaveFile>(m_directory + "/paired.json");
   const auto reject = [this, channel, initiating](const QString &reason) {
+    qInfo("Deskflow pairing: %s rejected identity exchange", initiating ? "initiator" : "receiver");
     if (initiating) {
       m_outgoing.clear();
       fail(reason);
@@ -253,6 +254,8 @@ void Pairing::exchangeIdentity(
     }
     channel->close();
   };
+  if (initiating && object.value("type") == "rejected")
+    return reject(tr("对方未能保存配对，请核对两端设备名称、原配对记录和写入权限。"));
   if (!validate(object, host, peers))
     return reject(tr("配对被拒绝，请检查设备是否重名或证书已变更。更换设备需先取消旧配对。"));
   if (!stage(*file, peers))
@@ -277,6 +280,7 @@ void Pairing::exchangeIdentity(
             fail(tr("无法回退配对记录，请取消本次配对。"));
           return channel->close();
         }
+        qInfo("Deskflow pairing: %s saved identity", initiating ? "initiator" : "receiver");
         if (initiating) {
           m_outgoing.clear();
           Q_EMIT paired(peer(host).name, host);
@@ -288,6 +292,8 @@ void Pairing::exchangeIdentity(
       },
       Qt::SingleShotConnection
   );
+  if (initiating)
+    Q_EMIT progress(tr("正在确认配对记录…"));
   if (!channel->write(packet(initiating ? QJsonObject{{"type", "confirm"}} : identity())))
     channel->close();
 }
@@ -320,8 +326,10 @@ void Pairing::release(QTcpSocket *socket, const QString &reason)
   socket->deleteLater();
   if (socket->state() != QAbstractSocket::UnconnectedState)
     socket->abort();
-  if (outgoing)
+  if (outgoing) {
+    qInfo("Deskflow pairing: outgoing request ended before confirmation (socket error %d)", int(socket->error()));
     fail(reason);
+  }
 }
 
 void Pairing::watch(QTcpSocket *socket)
@@ -332,7 +340,9 @@ void Pairing::watch(QTcpSocket *socket)
     release(socket, tr("认证失败，请检查设备码是否正确、已过期或设备身份已变更。"));
   });
   connect(socket, &QTcpSocket::errorOccurred, this, [this, socket](QAbstractSocket::SocketError error) {
-    if (error != QAbstractSocket::RemoteHostClosedError)
+    if (error == QAbstractSocket::ConnectionRefusedError)
+      release(socket, tr("对方拒绝连接，请检查目标地址、允许被发现和配对端口。"));
+    else if (error != QAbstractSocket::RemoteHostClosedError)
       release(socket, tr("无法联系对方 · %1").arg(socket->errorString()));
   });
   QTimer::singleShot(12000, socket, [this, socket] {
@@ -355,6 +365,7 @@ void Pairing::accept(QTcpSocket *socket)
           return;
         }
         if (pairing && !password.isEmpty()) {
+          qInfo("Deskflow pairing: incoming authentication started");
           if (++m_attempts == kMaxAttempts) {
             Q_EMIT changed();
             connect(socket, &QTcpSocket::disconnected, this, [this, password] {
@@ -434,14 +445,21 @@ bool Pairing::request(const QString &host, const QJsonObject &command)
 
 bool Pairing::connectTo(Peer remote, const QString &password, const QJsonObject &command)
 {
-  if (!remote.port || !QuickController::validAddress(remote.host) || !current(m_certificate) || busy())
-    return fail(tr("请检查地址和本机证书，或等待当前请求结束。"));
+  if (busy())
+    return fail(tr("请等待当前请求结束。"));
+  if (!remote.port || !QuickController::validAddress(remote.host) ||
+      QHostAddress(remote.host).protocol() == QAbstractSocket::IPv6Protocol)
+    return fail(tr("请输入对方的局域网 IPv4 地址或主机名。"));
+  if (!current(m_certificate))
+    return fail(tr("本机证书不可用，请检查系统时间和证书有效期。"));
 
   auto *socket = new QTcpSocket(this);
   m_outgoing = socket;
   watch(socket);
   connect(socket, &QTcpSocket::connected, this, [this, socket, remote, password, command] {
     const bool pairing = !password.isEmpty();
+    qInfo("Deskflow pairing: TCP connected, starting %s", pairing ? "code verification" : "peer authentication");
+    Q_EMIT progress(pairing ? tr("正在验证设备码…") : tr("正在验证已配对设备…"));
     if (socket->write(QByteArray(1, pairing ? kPair : kTrusted)) != 1)
       return release(socket, tr("连接中断，请重新连接。"));
     auto *channel = new SecureChannel(socket, true);
@@ -453,6 +471,8 @@ bool Pairing::connectTo(Peer remote, const QString &password, const QJsonObject 
         Q_EMIT opened(channel);
         return;
       }
+      qInfo("Deskflow pairing: authenticated channel ready");
+      Q_EMIT progress(pairing ? tr("正在交换设备信息…") : tr("等待对方响应…"));
       if (!channel->write(packet(pairing ? identity() : command)))
         channel->close();
     });
@@ -479,9 +499,14 @@ bool Pairing::connectTo(Peer remote, const QString &password, const QJsonObject 
                   : channel->startTrusted(m_pemPath, {remote.certificate})))
       channel->close();
   });
-  socket->connectToHost(remote.host, remote.port);
+  // connectToHost can fail synchronously. Publish busy before dispatching,
+  // so even immediate errors have an observable start and terminal state.
+  qInfo("Deskflow pairing: starting outgoing %s", password.isEmpty() ? "request" : "pairing");
+  Q_EMIT progress(tr("正在联系对方…"));
   Q_EMIT changed();
-  return true;
+  if (m_outgoing == socket)
+    socket->connectToHost(remote.host, remote.port, QIODevice::ReadWrite, QAbstractSocket::IPv4Protocol);
+  return m_outgoing == socket;
 }
 
 } // namespace deskflow::gui

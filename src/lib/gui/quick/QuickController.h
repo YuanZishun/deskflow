@@ -54,6 +54,7 @@ class QuickController : public QObject
   Q_PROPERTY(QString controlTarget READ controlTarget NOTIFY changed)
   Q_PROPERTY(bool pairing READ pairing NOTIFY changed)
   Q_PROPERTY(QString pairingError READ pairingError NOTIFY changed)
+  Q_PROPERTY(QString pairingStatus READ pairingStatus NOTIFY changed)
   Q_PROPERTY(QString deviceCode READ deviceCode NOTIFY changed)
 
 public:
@@ -150,6 +151,10 @@ public:
   {
     return m_pairingError;
   }
+  QString pairingStatus() const
+  {
+    return pairing() ? m_pairingStatus : QString();
+  }
   bool pairing() const
   {
     return m_pairing.busy();
@@ -172,15 +177,18 @@ public:
   Q_INVOKABLE bool sendClipboard(const QString &name, const QString &format);
   Q_INVOKABLE void identify();
   Q_INVOKABLE bool pair(const QString &host, int port, const QString &password);
+  Q_INVOKABLE bool preferLocalKeyboard(const QString &host) const;
   Q_INVOKABLE bool connectPeer(const QString &host, bool localKeyboard);
   Q_INVOKABLE void forgetPeer(const QString &host);
 
-  static bool validAddress(const QString &address);
+  Q_INVOKABLE static bool validAddress(const QString &address);
   static bool validName(const QString &name);
 
 Q_SIGNALS:
   void changed();
   void paired(const QString &name, const QString &host);
+  void pairingFailed(const QString &message);
+  void peerConnectionResult(const QString &host, bool accepted, const QString &message);
   void showIndicator(const QString &name, int number);
 
 private:
@@ -220,6 +228,9 @@ private:
   QString m_controlTarget;
   QString m_permissionStatus;
   QString m_pairingError;
+  QString m_pairingStatus;
+  bool m_pairingRequested = false;
+  QString m_roleHost;
   QString m_requestedRole;
   bool m_initialized = false;
   QSettings m_preferences{Settings::settingsPath() + "/quick.ini", QSettings::IniFormat};

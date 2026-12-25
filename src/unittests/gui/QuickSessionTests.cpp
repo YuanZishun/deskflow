@@ -6,15 +6,26 @@
 
 #include "gui/TlsUtility.h"
 #include "gui/quick/QuickController.h"
+#include "gui/quick/QuickWindow.h"
 #include "net/FingerprintDatabase.h"
 
 #include <QApplication>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QNetworkInterface>
+#include <QQmlApplicationEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
+#include <algorithm>
+
+#ifndef Q_OS_WIN
+#include <poll.h>
+#include <unistd.h>
+#endif
 
 namespace deskflow::gui {
 namespace {
@@ -82,6 +93,89 @@ QString isolate(const QTemporaryDir &profile, const QString &name)
   qputenv("DESKFLOW_SESSION_CONFIG", Settings::settingsFile().toUtf8());
   return socketName;
 }
+
+QQuickItem *findItem(QQuickItem *item, const QString &name)
+{
+  if (item->objectName() == name)
+    return item;
+  for (auto *child : item->childItems()) {
+    if (auto *found = findItem(child, name))
+      return found;
+  }
+  return nullptr;
+}
+
+bool click(QQuickWindow *window, const QString &name)
+{
+  QQuickItem *button = nullptr;
+  if (!QTest::qWaitFor(
+          [&] {
+            button = findItem(window->contentItem(), name);
+            return button && button->isVisible() && button->isEnabled() && button->width() > 0;
+          },
+          2000
+      ))
+    return false;
+  QTest::mouseClick(window, Qt::LeftButton, {}, button->mapToScene(button->boundingRect().center()).toPoint());
+  return true;
+}
+
+// Use the actual manual-entry page and actual pairing state machine. The only
+// override is the OS-assigned test port, after the form has resolved the host.
+int pairInWindow(
+    QQmlApplicationEngine &engine, QuickController &controller, const QString &host, const QByteArray &line
+)
+{
+  const auto parts = line.trimmed().split(' ');
+  if (parts.size() != 2 || !parts.first().toUShort() || parts.last().size() != 6 ||
+      !std::ranges::all_of(parts.last(), [](char c) { return c >= '0' && c <= '9'; }))
+    return 31;
+  auto *window = qobject_cast<QQuickWindow *>(loadQuickWindow(engine, controller));
+  if (!window || !QTest::qWaitFor([&] { return window->isExposed(); }) || !click(window, "manualConnect"))
+    return 32;
+  auto *address = window->findChild<QQuickItem *>("manualAddress");
+  if (!address || !QTest::qWaitFor([&] { return address->hasActiveFocus(); }))
+    return 33;
+  for (const auto c : host)
+    QTest::keyClick(window, static_cast<Qt::Key>(c.unicode()));
+  if (address->property("text") != host || !click(window, "manualPair"))
+    return 34;
+  auto *digits = window->findChild<QQuickItem *>("pairingCode");
+  auto *sheet = window->findChild<QObject *>("pairingSheet");
+  if (!digits || !sheet || !QTest::qWaitFor([&] { return digits->hasActiveFocus(); }) ||
+      sheet->property("host") != host || !sheet->setProperty("port", parts.first().toInt()))
+    return 35;
+
+  QSignalSpy paired(&controller, &QuickController::paired);
+  for (const char digit : parts.last())
+    QTest::keyClick(window, static_cast<Qt::Key>(digit));
+  if (!QTest::qWaitFor([&] { return !paired.isEmpty() || !controller.pairingError().isEmpty(); }, 15000))
+    return 36;
+  if (paired.size() != 1 || paired.first().at(0) != "second" || paired.first().at(1) != host ||
+      !QTest::qWaitFor([&] { return !digits->isVisible() && sheet->property("trusted").toBool(); }) ||
+      controller.running() || controller.history().join(' ').contains(QString::fromLatin1(parts.last())))
+    return 37;
+  return 0;
+}
+
+#ifndef Q_OS_WIN
+QByteArray readOffer()
+{
+  // Bound both waiting time and input size. Never put the code in argv or test output.
+  QByteArray line;
+  QDeadlineTimer limit(30000);
+  while (!limit.hasExpired() && line.size() < 13) {
+    pollfd fd{STDIN_FILENO, POLLIN, 0};
+    char c;
+    if (poll(&fd, 1, int(limit.remainingTime())) <= 0 || read(STDIN_FILENO, &c, 1) != 1)
+      break;
+    if (c == '\n')
+      return line;
+    line += c;
+  }
+  return {};
+}
+#endif
 } // namespace
 
 class QuickSessionTests final : public QObject
@@ -106,6 +200,49 @@ class QuickSessionTests final : public QObject
   }
 
 public:
+#ifndef Q_OS_WIN
+  static int lan(bool receive, const QString &host)
+  {
+    const QHostAddress address(host);
+    if (!QuickController::validAddress(host) || address.protocol() != QAbstractSocket::IPv4Protocol ||
+        (receive && (!QNetworkInterface::allAddresses().contains(address) || isatty(STDOUT_FILENO))))
+      return 30;
+    QTemporaryDir profile;
+    if (!profile.isValid())
+      return 20;
+    const auto endpoint = isolate(profile, receive ? "second" : "first");
+    if (QDir(Settings::settingsPath()) != QDir(profile.path()) || !TlsUtility::generateCertificate())
+      return 21;
+    const auto pem = Settings::value(Settings::Security::Certificate).toString();
+    if (receive) {
+      // This process has no controller, input backend or command handler.
+      Pairing pairing(Settings::tlsDir());
+      if (!pairing.listen("second", pem, address, 0))
+        return 22;
+      QTextStream(stdout) << pairing.port() << ' ' << pairing.code() << Qt::endl;
+      if (!QTest::qWaitFor([&] { return !pairing.peers().isEmpty(); }, 120000))
+        return 23;
+      QTest::qWait(300); // Let the final authenticated acknowledgement drain.
+      return pairing.peers().size() == 1 && pairing.peers().first().name == "first" ? 0 : 24;
+    }
+
+    // No incoming listener and no input permission in either LAN test mode.
+    QuickController controller(QCoreApplication::applicationFilePath(), endpoint, [] { return false; });
+    if (!controller.m_pairing.listen(controller.localName(), pem, QHostAddress::Null, 0))
+      return 25;
+    QQmlApplicationEngine engine;
+    if (const auto result = pairInWindow(engine, controller, host, readOffer()))
+      return result;
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    if (!click(window, "peerKeyboard") || controller.running() || controller.devices().size() != 1 ||
+        controller.m_pairing.peer(host).name != "second" || QFile::exists(Settings::tlsTrustedClientsDb()) ||
+        QFile::exists(Settings::tlsTrustedServersDb()))
+      return 38;
+    QTextStream(stdout) << "QML pairing verified" << Qt::endl;
+    return 0;
+  }
+#endif
+
   static int receiver(bool server)
   {
     QTemporaryDir profile;
@@ -212,20 +349,19 @@ private Q_SLOTS:
     QuickController controller(program, endpoint, [] { return true; });
     QVERIFY(listen(controller, profile));
     QTRY_VERIFY_WITH_TIMEOUT(peer.canReadLine(), 8000);
-    const auto hello = peer.readLine().trimmed().split(' ');
-    QCOMPARE(hello.size(), 2);
-    const QString password = QString::fromLatin1(hello.last());
+    const auto hello = peer.readLine();
+    const QString password = QString::fromLatin1(hello.trimmed().split(' ').last());
     while (controller.deviceCode() == password)
       controller.m_pairing.rotate();
 
-    QSignalSpy paired(&controller, &QuickController::paired);
-    QVERIFY(controller.pair(kHost, hello.first().toInt(), password));
-    QTRY_COMPARE_WITH_TIMEOUT(paired.size(), 1, 8000);
-    QVERIFY(!controller.running());
+    QQmlApplicationEngine engine;
+    QCOMPARE(pairInWindow(engine, controller, kHost, hello), 0);
     QVERIFY(!pinned(controller));
     QCOMPARE(controller.devices().size(), 1);
-    QVERIFY(!controller.history().join(' ').contains(password));
-    QVERIFY(controller.connectPeer(kHost, localKeyboard));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(click(window, localKeyboard ? "localKeyboard" : "peerKeyboard"));
+    QCOMPARE(window->findChild<QObject *>("pairingSheet")->property("localKeyboard").toBool(), localKeyboard);
+    QVERIFY(click(window, "connectPeer"));
     QTRY_VERIFY_WITH_TIMEOUT(controller.connected(), 8000);
     QCOMPARE(controller.server(), localKeyboard);
     QVERIFY(pinned(controller));
@@ -258,6 +394,10 @@ int main(int argc, char **argv)
     return coreFixture(QString::fromLatin1(argv[1]));
   }
   QApplication app(argc, argv);
+#ifndef Q_OS_WIN
+  if (argc == 3 && (qstrcmp(argv[1], "--lan-receiver") == 0 || qstrcmp(argv[1], "--lan-initiator") == 0))
+    return QuickSessionTests::lan(qstrcmp(argv[1], "--lan-receiver") == 0, QString::fromLatin1(argv[2]));
+#endif
   if (argc == 3 && qstrcmp(argv[1], "--receiver") == 0)
     return QuickSessionTests::receiver(qstrcmp(argv[2], "server") == 0);
   QuickSessionTests tests;

@@ -56,6 +56,7 @@ public:
 
 Q_SIGNALS:
   void changed();
+  void progress(const QString &message);
   void paired(const QString &name, const QString &host);
   void error(const QString &text);
   void authenticated(const Peer &peer, SecureChannel *channel, const QJsonObject &request);

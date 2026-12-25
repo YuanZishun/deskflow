@@ -19,73 +19,149 @@ DfSheet {
     property string feedback
     signal connectionRequested()
 
-    readonly property bool busy: !!backend.pairing
+    readonly property bool networkBusy: !!backend.pairing
+    readonly property bool busy: networkBusy || pairingPending || connectionPending
     readonly property bool extending: !!backend.running && !!backend.server
-    onBusyChanged: {
-        if (visible && !trusted && !busy && backend.pairingError)
-            failed()
-    }
+    property bool pairingPending: false
+    property bool connectionPending: false
+    property bool formatting: false
+    property string lastCode: ""
+
     closePolicy: busy ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+    function focusDigits() {
+        if (visible && !trusted && !busy)
+            digits.forceActiveFocus()
+    }
+
+    function recommendedRole() {
+        return extending || (!!backend.preferLocalKeyboard && backend.preferLocalKeyboard(host))
+    }
 
     function choose(peer) {
         host = peer.host
-        name = peer.name || peer.host
+        name = peer.name || host
         port = peer.port || 24802
         trusted = !!peer.paired
-        localKeyboard = true
+        localKeyboard = recommendedRole()
         fresh = false
         feedback = ""
+        lastCode = ""
         digits.clear()
         open()
+        focusDigits()
     }
 
-    function failed() {
-        feedback = backend.pairingError || qsTr("配对失败，请查看对方最新的设备码并重试。")
-        digits.forceActiveFocus()
-        digits.selectAll()
+    function failed(message) {
+        pairingPending = false
+        connectionPending = false
+        feedback = message || qsTr("配对失败，请查看对方最新的设备码并重试。")
+        if (!trusted) {
+            focusDigits()
+            digits.selectAll()
+        }
     }
 
-    function checkCode() {
-        feedback = ""
-        const code = digits.text.normalize("NFKC").replace(/[\s-]/g, "")
+    // Both keyboard input and IME commits update text. A paste can also
+    // contain whitespace, separators or full-width digits.
+    function checkCode(explicit) {
+        if (!visible || trusted || busy || formatting || digits.inputMethodComposing)
+            return
+        const code = digits.text.replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+                                .replace(/[\s-]/g, "")
         if (!/^[0-9]{0,6}$/.test(code)) {
             digits.clear()
+            lastCode = ""
             feedback = qsTr("设备码为 6 位数字，请重新输入。")
+            focusDigits()
             return
         }
-        if (code !== digits.text)
+        if (code !== digits.text) {
+            formatting = true
             digits.text = code
-        if (code.length < 6)
-            return
-        if (code === backend.deviceCode) {
-            feedback = qsTr("这是本机设备码，请输入对方电脑的设备码。")
-            digits.selectAll()
+            formatting = false
+        }
+        if (code.length < 6) {
+            lastCode = ""
+            feedback = explicit ? qsTr("请输满 6 位设备码。") : ""
+            if (explicit)
+                focusDigits()
             return
         }
-        if (!backend.pair(host, port, code))
-            failed()
+        if (code === backend.deviceCode) {
+            failed(qsTr("这是本机设备码，请输入对方电脑的设备码。"))
+            return
+        }
+        if (!explicit && lastCode === code)
+            return
+        feedback = ""
+        lastCode = code
+        pairingPending = true
+        try {
+            if (!backend.pair(host, port, code) && pairingPending)
+                failed(backend.pairingError || backend.error)
+        } catch (exception) {
+            // Do not include a code or exception payload in a diagnostic.
+            failed(qsTr("未能提交设备码，请检查地址后重试。"))
+        }
     }
 
-    onOpened: {
-        if (!trusted)
-            digits.forceActiveFocus()
+    function connectSelected() {
+        if (busy || !trusted)
+            return
+        feedback = ""
+        connectionPending = true
+        try {
+            if (!backend.connectPeer(host, extending || localKeyboard) && connectionPending)
+                failed(backend.pairingError || backend.error || qsTr("未能启动连接。"))
+        } catch (exception) {
+            failed(qsTr("未能提交连接请求，请重试。"))
+        }
     }
-    onClosed: digits.clear()
+
+    onOpened: focusDigits()
+    onClosed: {
+        lastCode = ""
+        digits.clear()
+    }
+    onNetworkBusyChanged: {
+        if (!networkBusy && pairingPending && backend.pairingError)
+            failed(backend.pairingError)
+        if (!networkBusy && feedback && !trusted)
+            focusDigits()
+    }
 
     Connections {
         target: sheet.backend
-
+        ignoreUnknownSignals: true
         function onPaired(name, host) {
-            if (!sheet.visible || sheet.trusted)
+            if (!sheet.visible || !sheet.pairingPending)
                 return
             sheet.host = host
-            sheet.name = name
+            sheet.name = name || host
             sheet.trusted = true
+            sheet.pairingPending = false
+            sheet.localKeyboard = sheet.recommendedRole()
             sheet.fresh = true
             sheet.feedback = ""
+            sheet.lastCode = ""
             digits.clear()
         }
-
+        function onPairingFailed(message) {
+            if (sheet.pairingPending)
+                sheet.failed(message)
+        }
+        function onPeerConnectionResult(host, accepted, message) {
+            if (!sheet.connectionPending || host !== sheet.host)
+                return
+            if (!accepted) {
+                sheet.failed(message || qsTr("对方未能启动共享，请检查双方的权限和共享状态。"))
+                return
+            }
+            sheet.connectionPending = false
+            sheet.close()
+            sheet.connectionRequested()
+        }
     }
 
     contentItem: ColumnLayout {
@@ -135,8 +211,6 @@ DfSheet {
             Layout.preferredHeight: 56
             Layout.topMargin: 8
             visible: !sheet.trusted
-            enabled: !sheet.busy
-
             Row {
                 id: cells
                 anchors.fill: parent
@@ -179,11 +253,13 @@ DfSheet {
                         digits.cursorPosition = Math.min(digits.text.length, Math.floor(mouse.x * 6 / width))
                     }
                 }
-                onTextEdited: sheet.checkCode()
-                onAccepted: {
-                    if (text.length < 6)
-                        sheet.feedback = qsTr("请输满 6 位设备码。")
+                enabled: !sheet.busy
+                onTextChanged: sheet.checkCode(false)
+                onInputMethodComposingChanged: {
+                    if (!inputMethodComposing)
+                        Qt.callLater(sheet.checkCode, false)
                 }
+                onAccepted: sheet.checkCode(true)
             }
         }
         ColumnLayout {
@@ -200,7 +276,7 @@ DfSheet {
                     objectName: index ? "peerKeyboard" : "localKeyboard"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 57
-                    enabled: index === 0 || !sheet.extending
+                    enabled: !sheet.busy && (index === 0 || !sheet.extending)
                     Accessible.name: modelData
                     selected: (sheet.extending || sheet.localKeyboard) === (index === 0)
                     onClicked: sheet.localKeyboard = index === 0
@@ -230,8 +306,12 @@ DfSheet {
         }
         DfText {
             Layout.fillWidth: true
-            visible: !sheet.trusted || !!sheet.feedback
-            text: sheet.feedback || (sheet.busy ? qsTr("正在配对…") : qsTr("输入完整后自动配对"))
+            objectName: "pairingFeedback"
+            visible: !sheet.trusted || !!sheet.feedback || sheet.busy
+            text: sheet.feedback || (sheet.connectionPending ? (sheet.backend.pairingStatus || qsTr("正在请求连接…"))
+                : sheet.pairingPending ? (sheet.backend.pairingStatus || qsTr("正在验证设备码…"))
+                : sheet.networkBusy ? qsTr("正在处理其他请求…")
+                : qsTr("输满 6 位自动配对，也可按回车或点击「配对」。"))
             color: sheet.feedback ? Theme.red : Theme.muted
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
@@ -246,20 +326,22 @@ DfSheet {
                 onClicked: sheet.close()
             }
             DfButton {
+                objectName: "submitPairingCode"
+                Layout.fillWidth: true
+                visible: !sheet.trusted
+                enabled: !sheet.busy
+                kind: "primary"
+                text: sheet.pairingPending ? qsTr("配对中…") : sheet.feedback ? qsTr("重新配对") : qsTr("配对")
+                onClicked: sheet.checkCode(true)
+            }
+            DfButton {
                 objectName: "connectPeer"
                 Layout.fillWidth: true
                 visible: sheet.trusted
                 enabled: !sheet.busy
                 kind: "primary"
-                text: qsTr("确认连接")
-                onClicked: {
-                    if (sheet.backend.connectPeer(sheet.host, sheet.extending || sheet.localKeyboard)) {
-                        sheet.close()
-                        sheet.connectionRequested()
-                    } else {
-                        sheet.feedback = sheet.backend.pairingError || sheet.backend.error || qsTr("未能启动连接。")
-                    }
-                }
+                text: sheet.connectionPending ? qsTr("正在请求…") : qsTr("确认连接")
+                onClicked: sheet.connectSelected()
             }
         }
     }

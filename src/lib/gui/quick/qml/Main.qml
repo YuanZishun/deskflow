@@ -147,6 +147,8 @@ ApplicationWindow {
         address.text = backend.host
         manualSheet.feedback = ""
         manualSheet.open()
+        address.forceActiveFocus()
+        address.selectAll()
     }
 
     function selectPeer(peer) {
@@ -158,6 +160,7 @@ ApplicationWindow {
 
     PairingSheet {
         id: pairing
+        objectName: "pairingSheet"
         backend: window.backend
         onConnectionRequested: window.navigate("devices")
     }
@@ -171,9 +174,41 @@ ApplicationWindow {
         id: manualSheet
         property string feedback
         readonly property bool canPair: !!window.backend.pair
-        onOpened: {
-            address.forceActiveFocus()
-            address.selectAll()
+        property var nextPeer: null
+
+        function proceed() {
+            if (!visible || !canPair || nextPeer)
+                return
+            const host = address.text.trim()
+            if (!host || (window.backend.validAddress && !window.backend.validAddress(host))) {
+                feedback = qsTr("请输入有效的 IP 地址或主机名。")
+                address.forceActiveFocus()
+                address.selectAll()
+                return
+            }
+            if (window.backend.pairing) {
+                feedback = qsTr("正在处理其他请求，请稍后重试。")
+                return
+            }
+            const devices = window.backend.devices
+            for (let i = 0; i < devices.length; ++i) {
+                if (devices[i].host === host && devices[i].paired) {
+                    nextPeer = devices[i]
+                    break
+                }
+            }
+            if (!nextPeer)
+                nextPeer = {name: host, host: host, port: 24802, paired: false}
+            close()
+        }
+
+        // Wait until the old popup relinquishes its focus scope.
+        onClosed: {
+            if (nextPeer) {
+                const peer = nextPeer
+                nextPeer = null
+                pairing.choose(peer)
+            }
         }
 
         contentItem: ColumnLayout {
@@ -197,11 +232,17 @@ ApplicationWindow {
                 placeholderText: qsTr("IP 地址或主机名")
                 Accessible.name: placeholderText
                 onTextEdited: manualSheet.feedback = ""
-                onAccepted: manualSheet.canPair ? manualPair.clicked() : submit.clicked()
+                onAccepted: {
+                    if (manualSheet.canPair)
+                        manualSheet.proceed()
+                    else if (submit.enabled)
+                        submit.clicked()
+                }
             }
             DfText {
                 Layout.fillWidth: true
                 visible: !!text
+                objectName: "manualFeedback"
                 text: manualSheet.feedback
                 color: Theme.red
                 wrapMode: Text.Wrap
@@ -233,17 +274,9 @@ ApplicationWindow {
                     visible: manualSheet.canPair
                     text: qsTr("设备码配对")
                     kind: "primary"
+                    compact: manualSheet.width < 380
                     Layout.fillWidth: true
-                    onClicked: {
-                        const host = address.text.trim()
-                        if (!host) {
-                            manualSheet.feedback = qsTr("请输入 IP 地址或主机名。")
-                            return
-                        }
-                        manualSheet.close()
-                        const existing = window.backend.devices.find(peer => peer.host === host && peer.paired)
-                        pairing.choose(existing || {host, port: 24802})
-                    }
+                    onClicked: manualSheet.proceed()
                 }
             }
         }

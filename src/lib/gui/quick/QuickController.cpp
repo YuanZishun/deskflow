@@ -106,15 +106,25 @@ QuickController::QuickController(const QString &program, const QString &endpoint
   connect(&m_shortcuts, &Shortcuts::applied, this, &QuickController::applyConfig);
   connect(&m_clipboard, &ClipboardPolicy::applied, this, &QuickController::applyConfig);
   connect(&m_pairing, &Pairing::changed, this, &QuickController::changed);
+  connect(&m_pairing, &Pairing::progress, this, [this](const QString &message) {
+    if (m_pairingRequested || !m_requestedRole.isEmpty()) {
+      m_pairingStatus = message;
+      record(message);
+    }
+  });
   connect(&m_pairing, &Pairing::error, this, [this](const QString &message) {
     m_pairingError = message;
-    m_requestedRole.clear();
+    if (std::exchange(m_pairingRequested, false))
+      Q_EMIT pairingFailed(message);
+    if (!std::exchange(m_requestedRole, QString()).isEmpty())
+      Q_EMIT peerConnectionResult(std::exchange(m_roleHost, QString()), false, message);
     if (m_transferRequest)
       m_transfers.failed(*std::exchange(m_transferRequest, std::nullopt), message);
     fail(message);
     identifyNext();
   });
   connect(&m_pairing, &Pairing::paired, this, [this](const QString &name, const QString &address) {
+    m_pairingRequested = false;
     m_pairingError.clear();
     m_error.clear();
     record(tr("已与 %1 配对").arg(name));
@@ -123,10 +133,22 @@ QuickController::QuickController(const QString &program, const QString &endpoint
   connect(&m_pairing, &Pairing::authenticated, this, &QuickController::onRequest);
   connect(&m_pairing, &Pairing::response, this, [this](const Pairing::Peer &peer, const QJsonObject &response) {
     const auto role = std::exchange(m_requestedRole, QString());
-    if (!response.value("accepted").toBool())
-      fail(tr("对方未能执行请求，请检查对方的权限、版本及当前连接。"));
-    else if (!role.isEmpty())
-      activatePeer(peer, role == "server");
+    const auto roleHost = std::exchange(m_roleHost, QString());
+    bool accepted = response.value("accepted").toBool();
+    if (!accepted) {
+      if (!role.isEmpty() && role == "server")
+        fail(tr("对方未能切换到被控模式。如果对方正在共享键鼠，请选用对方的键鼠，或先停止共享。"));
+      else
+        fail(tr("对方未能执行请求，请检查对方的权限、端口和当前连接。"));
+    } else if (!role.isEmpty()) {
+      accepted = activatePeer(peer, role == "server");
+      if (!accepted && m_error.isEmpty())
+        fail(tr("本机核心未启动，请检查连接诊断。"));
+    }
+    if (!role.isEmpty()) {
+      m_pairingError = accepted ? QString() : m_error;
+      Q_EMIT peerConnectionResult(roleHost, accepted, m_pairingError);
+    }
     identifyNext();
   });
   connect(&m_transfers, &Transfers::openChannel, this, [this](const QString &address, quint64 id) {
@@ -674,10 +696,24 @@ bool QuickController::sendClipboard(const QString &name, const QString &format)
 
 bool QuickController::pair(const QString &address, int port, const QString &password)
 {
-  m_pairingError.clear();
-  if (port < 1 || port > 65535 || pairing())
+  if (port < 1 || port > 65535 || pairing()) {
+    m_pairingError = pairing() ? tr("请等待当前请求结束。") : tr("配对端口无效。");
+    Q_EMIT pairingFailed(m_pairingError);
     return false;
+  }
+  m_pairingRequested = true;
+  m_pairingError.clear();
+  m_pairingStatus.clear();
+  m_error.clear();
   return m_pairing.pair(address.trimmed(), static_cast<quint16>(port), password);
+}
+
+bool QuickController::preferLocalKeyboard(const QString &address) const
+{
+  if (running())
+    return server();
+  const auto peer = m_pairing.peer(address);
+  return server() && !peer.name.isEmpty() && m_config.computerExists(peer.name);
 }
 
 void QuickController::forgetPeer(const QString &address)
@@ -695,11 +731,13 @@ void QuickController::forgetPeer(const QString &address)
 
 bool QuickController::connectPeer(const QString &address, bool localKeyboard)
 {
+  m_pairingError.clear();
   if (pairing() || (running() && !(server() && localKeyboard && m_core.isStarted())))
     return fail(tr("请等待当前请求完成，或停止正在使用的连接。"));
-  m_pairingError.clear();
   if (!running() && !prepare(localKeyboard ? Settings::Server : Settings::Client))
     return false;
+  m_pairingStatus.clear();
+  m_roleHost = address;
   m_requestedRole = localKeyboard ? "server" : "client";
   return m_pairing.request(
       address,

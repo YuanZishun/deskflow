@@ -176,6 +176,13 @@ container_run() {
   [[ $("$engine" inspect --format '{{.State.ExitCode}}' "$smoker") == 0 ]] || die "Clean installation failed"
   mkdir -p "$out"
   install -m 644 "$tmp/result/$name" "$tmp/result/$name.sha256" "$out/"
+  # Optional QA helper, deliberately separate from the application RPM. Do
+  # not package a build tree, test profile, log, key or certificate.
+  if [[ ${DESKFLOW_PAIRING_TEST_ARTIFACT:-0} == 1 ]]; then
+    local helper=QuickSessionTests
+    "$engine" cp "$builder:/work/build/$tag/src/unittests/gui/$helper" "$tmp/result/$helper"
+    tar -C "$tmp/result" -czf "$out/quick-pairing-check-$tag.tar.gz" "$helper"
+  fi
   echo "$out/$name"
 }
 

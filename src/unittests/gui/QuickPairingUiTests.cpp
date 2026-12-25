@@ -4,14 +4,17 @@
  * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
  */
 
+#include <QClipboard>
+#include <QInputMethodEvent>
 #include <QQmlApplicationEngine>
+#include <QQmlPropertyMap>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSignalSpy>
 #include <QTest>
 #include <optional>
 
-class PairingProbe : public QObject
+class PairingProbe : public QQmlPropertyMap
 {
   Q_OBJECT
   Q_PROPERTY(QString localName MEMBER localName CONSTANT)
@@ -20,6 +23,50 @@ class PairingProbe : public QObject
   Q_PROPERTY(QString pairingError MEMBER error NOTIFY changed)
 
 public:
+  PairingProbe() : QQmlPropertyMap(this, nullptr)
+  {
+    // Load the production Main.qml, including its actual manual-address popup.
+    insert(
+        {{"host", ""},
+         {"addresses", ""},
+         {"error", ""},
+         {"pendingClient", ""},
+         {"peerFingerprint", ""},
+         {"fingerprint", ""},
+         {"status", ""},
+         {"theme", "dark"},
+         {"controlTarget", ""},
+         {"pairingStatus", ""},
+         {"running", false},
+         {"server", false},
+         {"connected", false},
+         {"visibleToPeers", true},
+         {"discoveryAvailable", false},
+         {"indicators", false},
+         {"edgeGlow", false},
+         {"clients", QStringList{}},
+         {"history", QStringList{}},
+         {"devices", QVariantList{}},
+         {"nearby", QVariantList{}},
+         {"transfers", QVariantMap{{"pending", false}}},
+         {"clipboard", QVariantMap{{"enabled", false}}},
+         {"workspaces", QVariantMap{{"currentName", ""}}}}
+    );
+  }
+
+  Q_INVOKABLE int indicatorColor(const QString &) const
+  {
+    return 0;
+  }
+  Q_INVOKABLE bool validAddress(const QString &address) const
+  {
+    return address == "192.0.2.8";
+  }
+  Q_INVOKABLE bool preferLocalKeyboard(const QString &) const
+  {
+    return value("server").toBool();
+  }
+
   QString localName = "desktop";
   QString localCode = "763019";
   QString error;
@@ -44,10 +91,12 @@ public:
   void finish(bool accepted)
   {
     busy = false;
-    if (accepted)
+    if (accepted) {
       Q_EMIT paired("notebook", host);
-    else
+    } else {
       error = "Code expired";
+      Q_EMIT pairingFailed(error);
+    }
     Q_EMIT changed();
   }
 
@@ -55,12 +104,24 @@ public:
   {
     target = address;
     keyboard = local;
+    busy = true;
+    Q_EMIT changed();
     return true;
+  }
+
+  void finishConnection(bool accepted)
+  {
+    busy = false;
+    Q_EMIT changed();
+    Q_EMIT peerConnectionResult(target, accepted, accepted ? QString{} : QStringLiteral("Permission denied"));
   }
 
 Q_SIGNALS:
   void changed();
   void paired(const QString &name, const QString &host);
+  void pairingFailed(const QString &error);
+  void peerConnectionResult(const QString &host, bool accepted, const QString &message);
+  void showIndicator(const QString &name, int number);
 };
 
 class QuickPairingUiTests : public QObject
@@ -91,10 +152,112 @@ private:
     auto *item = findItem(window->contentItem(), name);
     QVERIFY(item);
     QTRY_VERIFY(item->isVisible());
+    // A new step can be visible before its layout has been polished.
+    QSignalSpy frames(window, &QQuickWindow::frameSwapped);
+    window->update();
+    QTRY_VERIFY(!frames.isEmpty());
     QTest::mouseClick(window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
   }
 
 private Q_SLOTS:
+  void manualPairing_data()
+  {
+    QTest::addColumn<bool>("useReturn");
+    QTest::newRow("return-and-ime") << true;
+    QTest::newRow("button-and-paste") << false;
+  }
+
+  void manualPairing()
+  {
+    QFETCH(bool, useReturn);
+    if (!useReturn && QGuiApplication::platformName() != "offscreen")
+      QSKIP("Paste regression must only touch the offscreen clipboard.");
+    PairingProbe backend;
+    QQmlApplicationEngine engine;
+    QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+    engine.setInitialProperties({{"backend", QVariant::fromValue(&backend)}});
+    engine.load(QUrl("qrc:/deskflow/qml/Main.qml"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    window->resize(useReturn ? 380 : 1010, 688);
+    QTRY_VERIFY(window->isExposed());
+    click(window, "manualConnect");
+    auto *address = window->findChild<QQuickItem *>("manualAddress");
+    QVERIFY(address);
+    QTRY_VERIFY(address->hasActiveFocus());
+    address->setProperty("text", "bad address");
+    QTest::keyClick(window, Qt::Key_Return);
+    auto *message = window->findChild<QQuickItem *>("manualFeedback");
+    QVERIFY(message && message->isVisible());
+    address->setProperty("text", " 192.0.2.8 ");
+    if (useReturn)
+      QTest::keyClick(window, Qt::Key_Return);
+    else
+      click(window, "manualPair");
+    auto *input = window->findChild<QQuickItem *>("pairingCode");
+    auto *pair = window->findChild<QQuickItem *>("submitPairingCode");
+    auto *feedback = window->findChild<QQuickItem *>("pairingFeedback");
+    QVERIFY(input && pair && feedback);
+    QVERIFY(input->hasActiveFocus());
+    QVERIFY(!address->isVisible());
+    auto *sheet = window->findChild<QObject *>("pairingSheet");
+    QVERIFY(sheet);
+    QCOMPARE(sheet->property("name").toString(), "192.0.2.8");
+    enter(window, "123");
+    QTest::keyClick(window, Qt::Key_Return);
+    QVERIFY(!feedback->property("text").toString().isEmpty());
+    QVERIFY(backend.codes.isEmpty());
+    QVERIFY(QMetaObject::invokeMethod(input, "clear"));
+    if (useReturn) {
+      QInputMethodEvent preedit(QStringLiteral("０１２"), {});
+      QCoreApplication::sendEvent(input, &preedit);
+      QVERIFY(backend.codes.isEmpty());
+      QInputMethodEvent commit;
+      commit.setCommitString(QStringLiteral("０１２ ３４５"));
+      QCoreApplication::sendEvent(input, &commit);
+    } else {
+      QGuiApplication::clipboard()->setText("012-345");
+      QVERIFY(QMetaObject::invokeMethod(input, "paste"));
+    }
+    QTRY_COMPARE(backend.codes, QStringList{"012345"});
+    QCOMPARE(backend.host, "192.0.2.8");
+    QCOMPARE(backend.port, 24802);
+    QVERIFY(!pair->isEnabled());
+    QTest::keyClick(window, Qt::Key_Return);
+    QCOMPARE(backend.codes.size(), 1);
+    for (int i = 0; i < 2; ++i) {
+      backend.finish(false);
+      QTRY_COMPARE(feedback->property("text").toString(), "Code expired");
+      QVERIFY(input->hasActiveFocus());
+      QVERIFY(pair->isEnabled());
+      if (i == 0)
+        QTest::keyClick(window, Qt::Key_Return);
+      else
+        click(window, "submitPairingCode");
+      QCOMPARE(backend.codes.size(), i + 2);
+    }
+    backend.finish(true);
+    QCOMPARE(sheet->property("name").toString(), "notebook");
+    auto *connectButton = window->findChild<QQuickItem *>("connectPeer");
+    QVERIFY(connectButton);
+    QTRY_VERIFY(connectButton->isVisible());
+    click(window, "connectPeer");
+    QVERIFY(backend.keyboard.has_value());
+    QVERIFY(!*backend.keyboard);
+    QVERIFY(!connectButton->isEnabled());
+    backend.finishConnection(false);
+    QTRY_COMPARE(feedback->property("text").toString(), "Permission denied");
+    QVERIFY(connectButton->isVisible());
+    click(window, "localKeyboard");
+    click(window, "connectPeer");
+    QVERIFY(*backend.keyboard);
+    backend.finishConnection(true);
+    QTRY_VERIFY(!connectButton->isVisible());
+    QCOMPARE(window->property("page").toString(), "devices");
+    QCOMPARE(warnings.size(), 0);
+  }
+
   void controlFeedback()
   {
     QQmlApplicationEngine engine;
