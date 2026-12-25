@@ -116,6 +116,12 @@ bool click(QQuickWindow *window, const QString &name)
           2000
       ))
     return false;
+  // The old digit row and the role buttons share a popup. Qt can mark the
+  // buttons visible before their final geometry has been polished.
+  QSignalSpy frames(window, &QQuickWindow::frameSwapped);
+  window->update();
+  if (!QTest::qWaitFor([&] { return !frames.isEmpty(); }, 2000))
+    return false;
   QTest::mouseClick(window, Qt::LeftButton, {}, button->mapToScene(button->boundingRect().center()).toPoint());
   return true;
 }
