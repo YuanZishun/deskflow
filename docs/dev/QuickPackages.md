@@ -1,10 +1,11 @@
 # Deskflow Quick 跨平台测试包
 
-[GitHub Actions](https://github.com/YuanZishun/deskflow/actions) 中的 **Deskflow Quick packages** 随 `feat/qt-quick-ui` 新提交自动运行。一次运行构建一个 macOS 包和两个 Fedora 包。任务相互独立，同分支新提交会取消尚未完成的旧构建。下载已成功任务的产物，请登录 GitHub，打开对应提交的运行详情，在 Summary 中选择匹配的文件。校验值在任务摘要中，产物保留 14 天。
+[GitHub Actions](https://github.com/YuanZishun/deskflow/actions) 中的 **Deskflow Quick packages** 随 `feat/qt-quick-ui` 新提交自动运行。一次运行构建一个 macOS 包和三个 Fedora 包。任务相互独立，同分支新提交会取消尚未完成的旧构建。下载已成功任务的产物，请登录 GitHub，打开对应提交的运行详情，在 Summary 中选择匹配的文件。校验值在任务摘要中，产物保留 14 天。
 
 | 目标 | 文件 | 启动方式 |
 | --- | --- | --- |
 | macOS 15+，Apple Silicon | Deskflow-Quick-macOS-arm64.zip | 解压至内置盘，双击 Deskflow.app |
+| Fedora 44，Intel / AMD | 名称含 fc44 和 x86_64 的 RPM | 使用 dnf 安装，启动 Deskflow Quick |
 | Fedora 45，Intel / AMD | 名称含 fc45 和 x86_64 的 RPM | 使用 dnf 安装，启动 Deskflow Quick |
 | Fedora 45，ARM64 | 名称含 fc45 和 aarch64 的 RPM | 使用 dnf 安装，启动 Deskflow Quick |
 
@@ -18,11 +19,11 @@
 
 ## Fedora 安装
 
-先运行 `rpm -E %fedora` 和 `uname -m` 核对版本、架构。进入下载目录，确保其中只有本次下载的一个匹配包。可先对照任务摘要里的 SHA-256 校验值。
+先运行 `rpm -E %fedora` 和 `uname -m` 核对版本、架构。Fedora 45 的包依赖 Qt 6.12 和 OpenSSL 4，在 Fedora 44 上请选择 fc44 包。进入下载目录，确保其中只有本次下载的一个匹配包。可先对照任务摘要里的 SHA-256 校验值。
 
 ```bash
-sha256sum ./deskflow-quick-*.fc45.$(uname -m).rpm
-sudo dnf install ./deskflow-quick-*.fc45.$(uname -m).rpm
+sha256sum ./deskflow-quick-*.fc$(rpm -E %fedora).$(uname -m).rpm
+sudo dnf install ./deskflow-quick-*.fc$(rpm -E %fedora).$(uname -m).rpm
 deskflow-quick
 ```
 
@@ -34,7 +35,7 @@ RPM 包名为 `deskflow-quick`，使用系统 Qt 运行库，首次安装需要�
 
 ## 本地构建
 
-在 Fedora 45 设备上第一次构建时先安装 Git 并检出功能分支，之后可以直接更新该分支。依赖安装需要管理员权限，编译以普通用户进行。
+在 Fedora 44 或 45 设备上第一次构建时先安装 Git 并检出功能分支，之后可以直接更新该分支。依赖安装需要管理员权限，编译以普通用户进行。
 
 ```bash
 sudo dnf install -y git
@@ -42,10 +43,10 @@ git clone --branch feat/qt-quick-ui --single-branch https://github.com/YuanZishu
 cd deskflow
 sudo bash deploy/linux/build-quick-rpm.sh deps
 bash deploy/linux/build-quick-rpm.sh all
-sudo dnf install ./dist/fedora-45-$(uname -m)/deskflow-quick-*.rpm
+sudo dnf install ./dist/fedora-$(rpm -E %fedora)-$(uname -m)/deskflow-quick-*.rpm
 ```
 
-使用 Docker 或 Podman 的构建机可以在仓库根目录运行 `bash deploy/linux/build-quick-rpm.sh container 45 x86_64`。ARM64 用 `aarch64`。脚本使用临时构建容器，测试打包成功后再在干净的同版本容器中安装 RPM，加载九个 QML 页面并检查同包核心。容器只复制 Git 已跟踪的构建输入，不挂载宿主目录。可通过 DESKFLOW_MBEDTLS_ARCHIVE 指定官方源码压缩包，由脚本校验 SHA-256。
+使用 Docker 或 Podman 的构建机可以在仓库根目录运行 `bash deploy/linux/build-quick-rpm.sh container 45 x86_64`。Fedora 44 将版本号改为 `44`，ARM64 用 `aarch64`。脚本使用临时构建容器，测试打包成功后再在干净的同版本容器中安装 RPM，加载九个 QML 页面并检查同包核心。容器只复制 Git 已跟踪的构建输入，不挂载宿主目录。可通过 DESKFLOW_MBEDTLS_ARCHIVE 指定官方源码压缩包，由脚本校验 SHA-256。
 
 在 Apple Silicon Mac 上准备 Qt 6.10.3 桌面 SDK、Qt Shader Tools、OpenSSL 3、Ninja 和 CMake 3.31 后执行以下命令。脚本使用临时构建目录，运行离屏回归、打包、解压并验证签名与 QML，默认不向桌面注入按键。
 

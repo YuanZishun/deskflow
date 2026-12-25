@@ -70,16 +70,21 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   fedora:
-    name: Fedora 45 · ${{ matrix.arch }}
+    name: Fedora ${{ matrix.release }} · ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - release: '44'
+            runner: ubuntu-24.04
             arch: x86_64
-          - runner: ubuntu-24.04-arm
+          - release: '45'
+            runner: ubuntu-24.04
+            arch: x86_64
+          - release: '45'
+            runner: ubuntu-24.04-arm
             arch: aarch64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,27 +92,29 @@ jobs:
           persist-credentials: false
       - name: Build and test, then install and smoke-test in a clean Fedora container
         env:
+          FEDORA_RELEASE: ${{ matrix.release }}
           ARCH: ${{ matrix.arch }}
           CMAKE_BUILD_PARALLEL_LEVEL: '4'
           DESKFLOW_RPM_RELEASE: '${{ github.run_number }}.${{ github.run_attempt }}'
-        run: bash deploy/linux/build-quick-rpm.sh container 45 "$ARCH"
+        run: bash deploy/linux/build-quick-rpm.sh container "$FEDORA_RELEASE" "$ARCH"
       - id: package
         name: Upload tested RPM
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: dist/fedora-45-${{ matrix.arch }}/deskflow-quick-*.rpm
+          path: dist/fedora-${{ matrix.release }}-${{ matrix.arch }}/deskflow-quick-*.rpm
           archive: false
           if-no-files-found: error
           retention-days: 14
       - name: Download and install instructions
         env:
           DOWNLOAD: ${{ steps.package.outputs.artifact-url }}
+          FEDORA_RELEASE: ${{ matrix.release }}
           ARCH: ${{ matrix.arch }}
         run: |
           {
-            echo "### [Download Fedora 45 $ARCH RPM]($DOWNLOAD)"
-            echo 'Check `uname -m`. Install the matching file with `sudo dnf install ./<filename>.rpm` and launch `deskflow-quick`.'
+            echo "### [Download Fedora $FEDORA_RELEASE $ARCH RPM]($DOWNLOAD)"
+            echo 'Check `rpm -E %fedora` and `uname -m`. Install the matching file with `sudo dnf install ./<filename>.rpm` and launch `deskflow-quick`.'
             echo
             echo 'SHA-256'
-            cat dist/fedora-45-"$ARCH"/*.rpm.sha256
+            cat dist/fedora-"$FEDORA_RELEASE"-"$ARCH"/*.rpm.sha256
           } >> "$GITHUB_STEP_SUMMARY"
