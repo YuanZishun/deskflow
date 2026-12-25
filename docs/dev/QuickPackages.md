@@ -20,6 +20,8 @@ sudo dnf install ./deskflow-quick-*.fc45.$(uname -m).rpm
 deskflow-quick
 ```
 
+后续版本的 RPM 发行号取自 GitHub Actions 的运行序号和重试次数。下载较新版本后可用 `sudo dnf upgrade ./实际文件名.rpm` 更新。请不要把多个历史 RPM 一起传给 dnf。
+
 RPM 包名为 `deskflow-quick`，使用系统 Qt 运行库，首次安装需要能连接 Fedora 软件源。可选 `deskflow-quick --widgets` 使用同一测试配置回退到经典界面。关闭原有 Deskflow 后再运行，两个版本共享单实例标识和网络端口。测试配置位于 XDG 配置、状态与缓存目录下的 deskflow-quick 子目录。需要卸载时使用 `sudo dnf remove deskflow-quick`。
 
 在 Wayland 会话中，按系统提示授权远程桌面或输入捕获。桌面环境和 portal 实现会影响实际跨屏能力。macOS 端与 Fedora 端用同一次运行的包，在可信局域网内互相发现，仅发起端输入另一台电脑的设备码。找不到对方时可以手动输入局域网 IP 并选「设备码配对」。详见[实机验收步骤](QtQuick-Two-Macs.md)，其中 Mac 的系统权限设置只适用于 Mac 端。

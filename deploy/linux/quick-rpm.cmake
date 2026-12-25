@@ -37,7 +37,13 @@ set(CPACK_RPM_FILE_NAME "RPM-DEFAULT")
 set(CPACK_RPM_PACKAGE_LICENSE "GPL-2.0-only WITH LicenseRef-OpenSSL-Exception AND (Apache-2.0 OR GPL-2.0-or-later)")
 set(CPACK_RPM_PACKAGE_GROUP "Applications/System")
 set(CPACK_RPM_PACKAGE_SUMMARY "Deskflow Quick with a separate test profile and classic UI fallback")
-set(CPACK_RPM_PACKAGE_RELEASE "1.fc${fedora_version}")
+# The source snapshot does not include .git. Give each Actions build a newer
+# release even when the upstream project version has not changed.
+set(DESKFLOW_RPM_RELEASE "1" CACHE STRING "Numeric build and optional attempt number")
+if(NOT DESKFLOW_RPM_RELEASE MATCHES "^[1-9][0-9]*([.][1-9][0-9]*)?$")
+  message(FATAL_ERROR "Expected a numeric RPM release such as 1 or 2.1")
+endif()
+set(CPACK_RPM_PACKAGE_RELEASE "${DESKFLOW_RPM_RELEASE}.fc${fedora_version}")
 # QML import plugins and the SVG image loader are resolved at runtime.
 set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtbase-gui, qt6-qtdeclarative, qt6-qtsvg, qt6-qtwayland, google-noto-sans-cjk-vf-fonts, procps-ng")
 set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION

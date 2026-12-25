@@ -92,6 +92,7 @@ compile() {
   cmake -S "$source" -B "$build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_INSTALLER=ON -DBUILD_TESTS=ON -DSKIP_BUILD_TESTS=ON \
     -DBUILD_QUICK_UI=ON -DDESKFLOW_QUICK_RPM=ON -DCMAKE_INSTALL_PREFIX=/usr \
+    -DDESKFLOW_RPM_RELEASE="${DESKFLOW_RPM_RELEASE:-1}" \
     -DCMAKE_INSTALL_BINDIR=libexec/deskflow-quick -DCMAKE_INSTALL_DATADIR=share/deskflow-quick \
     -DCMAKE_INSTALL_MANDIR=share/deskflow-quick/man -DCMAKE_INSTALL_DOCDIR=share/doc/deskflow-quick \
     -DHELP2MAN=OFF "${extra[@]}"
@@ -143,6 +144,7 @@ container_run() {
   command -v "$engine" >/dev/null || die "Install Docker or Podman"
   snapshot
   builder=$("$engine" "${run[@]}" -e "CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-4}" \
+    -e "DESKFLOW_RPM_RELEASE=${DESKFLOW_RPM_RELEASE:-1}" \
     "$image" bash -euc '
       dnf -y --repo=fedora --repo=updates --setopt=install_weak_deps=False install tar
       mkdir /work && cd /work
