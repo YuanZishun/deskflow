@@ -1,0 +1,14 @@
+<!-- SPDX-FileCopyrightText: (C) 2026 Deskflow Developers -->
+<!-- SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+    <defs>
+<linearGradient id="df-logo-fill" x1="0" y1="0" x2=".8" y2="1">
+<stop stop-color="#62a9ff"/>
+<stop offset=".47" stop-color="#397aff"/>
+<stop offset="1" stop-color="#194fe3"/>
+</linearGradient>
+</defs>
+    <rect width="40" height="40" rx="11" fill="url(#df-logo-fill)"/>
+    <path d="m31.9 30.8-15.6-5.5a1.3 1.3 0 0 1 .1-2.5l7.1-2.3 2.3-7.1a1.3 1.3 0 0 1 2.5 0l5.2 15.8a1.3 1.3 0 0 1-1.6 1.6Z" fill="#a3e1ff"/>
+    <path d="M8.4 8.3 24 13.8a1.4 1.4 0 0 1 0 2.6l-7.2 2.4-2.4 7.1a1.4 1.4 0 0 1-2.6 0L6.7 10a1.4 1.4 0 0 1 1.7-1.7Z" fill="white"/>
+   </svg>

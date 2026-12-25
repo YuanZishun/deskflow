@@ -30,7 +30,15 @@ static const struct
 
 };
 
-const int serverDefaultIndex = 7;
+static bool validEdge(const ServerConfig::RightEdge &edge, const QStringList &neighbors)
+{
+  if (edge.top.isEmpty() || !neighbors.contains(edge.top))
+    return false;
+
+  if (edge.bottom.isEmpty())
+    return edge.percent >= 0 && edge.percent <= 40;
+  return edge.top != edge.bottom && neighbors.contains(edge.bottom) && edge.percent >= 15 && edge.percent <= 85;
+}
 
 ServerConfig::ServerConfig(int columns, int rows) : m_computers(columns), m_columns(columns), m_rows(rows)
 {
@@ -51,8 +59,7 @@ bool ServerConfig::save(const QString &fileName) const
 
 bool ServerConfig::operator==(const ServerConfig &sc) const
 {
-  return m_computers == sc.m_computers && //
-         m_Hotkeys == sc.m_Hotkeys;       //
+  return m_computers == sc.m_computers && m_Hotkeys == sc.m_Hotkeys && m_rightEdge == sc.m_rightEdge;
 }
 
 void ServerConfig::save(QFile &file) const
@@ -91,6 +98,13 @@ void ServerConfig::commit()
   }
   settings().endArray();
 
+  m_rightEdge = rightEdge();
+  if (!m_rightEdge.top.isEmpty()) {
+    settings().setValue("rightEdge/top", m_rightEdge.top);
+    settings().setValue("rightEdge/bottom", m_rightEdge.bottom);
+    settings().setValue("rightEdge/percent", m_rightEdge.percent);
+  }
+
   settings().beginWriteArray("hotkeys");
   for (int i = 0; i < hotkeys().size(); i++) {
     settings().setArrayIndex(i);
@@ -101,6 +115,22 @@ void ServerConfig::commit()
   settings().endGroup();
 }
 
+bool ServerConfig::apply(ServerConfig candidate)
+{
+  if (useExternalConfig() || !Settings::isWritable())
+    return false;
+
+  candidate.commit();
+  settings().sync();
+  if (settings().get().status() != QSettings::NoError) {
+    commit();
+    settings().sync();
+    return false;
+  }
+  *this = std::move(candidate);
+  return true;
+}
+
 void ServerConfig::recall()
 {
   qDebug("recalling server config");
@@ -109,6 +139,7 @@ void ServerConfig::recall()
 
   m_columns = Settings::value(Settings::Server::GridWidth).toInt();
   m_rows = Settings::value(Settings::Server::GridHeight).toInt();
+  m_computers = ComputerList(m_columns);
 
   // we need to know the number of columns and rows before we can set up
   // ourselves
@@ -124,6 +155,11 @@ void ServerConfig::recall()
     }
   }
   settings().endArray();
+
+  m_rightEdge.top = settings().value("rightEdge/top").toString();
+  m_rightEdge.bottom = settings().value("rightEdge/bottom").toString();
+  m_rightEdge.percent = settings().value("rightEdge/percent", -1).toInt();
+  m_rightEdge = rightEdge();
 
   int numHotkeys = settings().beginReadArray("hotkeys");
   for (int i = 0; i < numHotkeys; i++) {
@@ -155,17 +191,115 @@ int ServerConfig::adjacentComputerIndex(int idx, int deltaColumn, int deltaRow) 
   return arrayPos;
 }
 
+QList<int> ServerConfig::neighborIndices() const
+{
+  QList<int> indices;
+  for (int i = 0; i < m_computers.size(); ++i) {
+    if (!m_computers.at(i).isServer())
+      continue;
+
+    if (!indices.isEmpty() || m_computers.at(i).isNull())
+      return {};
+
+    for (const auto &dir : neighbourDirs) {
+      const int index = adjacentComputerIndex(i, dir.x, dir.y);
+      if (index < 0)
+        return {};
+      indices.append(index);
+    }
+  }
+  return indices;
+}
+
+QStringList ServerConfig::gridNeighbors() const
+{
+  QStringList neighbors;
+  int occupied = 1;
+  for (int index : neighborIndices()) {
+    const auto &name = m_computers.at(index).name();
+    if (!name.isEmpty()) {
+      if (neighbors.contains(name, Qt::CaseInsensitive) || !name.compare(getServerName(), Qt::CaseInsensitive))
+        return {};
+      ++occupied;
+    }
+    neighbors.append(name);
+  }
+  return occupied == numComputers() ? neighbors : QStringList{};
+}
+
+bool ServerConfig::moveNeighbor(int from, int to)
+{
+  const auto neighbors = gridNeighbors();
+  if (useExternalConfig() || neighbors.value(from).isEmpty() || to < 0 || to >= neighbors.size())
+    return false;
+
+  const auto indices = neighborIndices();
+  m_computers.swapItemsAt(indices.at(from), indices.at(to));
+  m_rightEdge = {};
+  return true;
+}
+
+ServerConfig::RightEdge ServerConfig::rightEdge() const
+{
+  // A legacy grid edit can remove either endpoint or move the top screen away from the right side.
+  if (!m_rightEdge.top.isEmpty()) {
+    const auto neighbors = gridNeighbors();
+    if (neighbors.value(0) == m_rightEdge.top && validEdge(m_rightEdge, neighbors))
+      return m_rightEdge;
+  }
+  return {};
+}
+
+bool ServerConfig::setRightEdge(const RightEdge &edge)
+{
+  if (useExternalConfig())
+    return false;
+
+  if (!edge.top.isEmpty()) {
+    const auto neighbors = gridNeighbors();
+    if (!validEdge(edge, neighbors) || !moveNeighbor(neighbors.indexOf(edge.top), 0))
+      return false;
+  } else if (edge != RightEdge{}) {
+    return false;
+  }
+
+  m_rightEdge = edge;
+  return true;
+}
+
 QTextStream &operator<<(QTextStream &outStream, const ServerConfig &config)
 {
   outStream << "section: links" << Qt::endl;
 
+  const auto edge = config.rightEdge();
+  const bool divided = !edge.top.isEmpty();
+  const auto upper = QStringLiteral("(%1,%2)")
+                         .arg(edge.bottom.isEmpty() ? edge.percent : 0)
+                         .arg(edge.bottom.isEmpty() ? 100 - edge.percent : edge.percent);
+  const auto lower = QStringLiteral("(%1,100)").arg(edge.percent);
+
   for (int i = 0; const auto &computer : config.computers()) {
     if (!computer.isNull()) {
       outStream << "\t" << computer.name() << ":\n";
+      if (divided && computer.isServer()) {
+        outStream << "\t\tright" << upper << " = " << edge.top << Qt::endl;
+        if (!edge.bottom.isEmpty())
+          outStream << "\t\tright" << lower << " = " << edge.bottom << Qt::endl;
+      }
+      const bool returnsToEdge = divided && (computer.name() == edge.top || computer.name() == edge.bottom);
+      if (returnsToEdge) {
+        outStream << "\t\tleft = " << config.getServerName() << (computer.name() == edge.top ? upper : lower)
+                  << Qt::endl;
+      }
+
       for (const auto &neighbour : std::as_const(neighbourDirs)) {
         int idx = config.adjacentComputerIndex(i, neighbour.x, neighbour.y);
-        if (idx != -1 && !config.computers()[idx].isNull())
-          outStream << "\t\t" << neighbour.name << " = " << config.computers()[idx].name() << Qt::endl;
+        if (idx == -1 || config.computers()[idx].isNull())
+          continue;
+        const auto &name = config.computers()[idx].name();
+        if (returnsToEdge || (divided && (name == edge.top || name == edge.bottom)))
+          continue;
+        outStream << "\t\t" << neighbour.name << " = " << name << Qt::endl;
       }
     }
     i++;
@@ -204,10 +338,39 @@ void ServerConfig::updateServerName()
 {
   for (auto &computer : computers()) {
     if (computer.isServer()) {
-      computer.setName(Settings::value(Settings::Core::ComputerName).toString());
+      const auto oldName = computer.name();
+      computer.setName(getServerName());
+      for (auto &key : m_Hotkeys) {
+        for (int i = 0; i < key.actions().size(); ++i) {
+          auto &action = key.actionAt(i);
+          if (action.switchComputerName() == oldName)
+            action.setSwitchComputerName(computer.name());
+          if (action.typeComputerNames().contains(oldName)) {
+            action.removeComputer(oldName);
+            action.addComputer(computer.name());
+          }
+        }
+      }
       break;
     }
   }
+}
+
+bool ServerConfig::mapModifiers(
+    const QString &name, KeyboardModifier superKey, KeyboardModifier control, KeyboardModifier alt
+)
+{
+  int index = -1;
+  if (useExternalConfig() || !findComputerName(name, index) || m_computers.at(index).isServer())
+    return false;
+  for (auto key : {superKey, control, alt}) {
+    if (key < KeyboardModifier::Shift || key > KeyboardModifier::None)
+      return false;
+  }
+  m_computers[index].setModifier(KeyboardModifier::Super, static_cast<int>(superKey));
+  m_computers[index].setModifier(KeyboardModifier::Ctrl, static_cast<int>(control));
+  m_computers[index].setModifier(KeyboardModifier::Alt, static_cast<int>(alt));
+  return true;
 }
 
 QString ServerConfig::configFile() const
@@ -248,16 +411,25 @@ bool ServerConfig::computerExists(const QString &computerName) const
   return isExists;
 }
 
-void ServerConfig::addClient(const QString &clientName)
+bool ServerConfig::ensureServer()
 {
   int serverIndex = -1;
-  const auto computerName = Settings::value(Settings::Core::ComputerName).toString();
+  const auto computerName = getServerName();
+  if (computerName.isEmpty() || useExternalConfig())
+    return false;
 
   if (findComputerName(computerName, serverIndex)) {
     m_computers[serverIndex].markAsServer();
-  } else {
-    fixNoServer(computerName, serverIndex);
+    return true;
   }
+
+  return fixNoServer(computerName, serverIndex);
+}
+
+void ServerConfig::addClient(const QString &clientName)
+{
+  if (!ensureServer())
+    return;
 
   m_computers.addComputerByPriority(Computer(clientName));
 }
@@ -287,8 +459,10 @@ bool ServerConfig::findComputerName(const QString &name, int &index)
 
 bool ServerConfig::fixNoServer(const QString &name, int &index)
 {
+  const int serverDefaultIndex = m_rows / 2 * m_columns + m_columns / 2;
   bool fixed = false;
-  if (computers()[serverDefaultIndex].isNull()) {
+  if (serverDefaultIndex >= 0 && serverDefaultIndex < m_computers.size() &&
+      m_computers.at(serverDefaultIndex).isNull()) {
     m_computers[serverDefaultIndex].setName(name);
     m_computers[serverDefaultIndex].markAsServer();
     index = serverDefaultIndex;

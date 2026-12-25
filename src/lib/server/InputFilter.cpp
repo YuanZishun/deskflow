@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 
 // -----------------------------------------------------------------------------
 // Input Filter Condition Classes
@@ -36,7 +37,7 @@ InputFilter::KeystrokeCondition::KeystrokeCondition(IEventQueue *events, IPlatfo
       m_mask(info->m_mask),
       m_events(events)
 {
-  free(info);
+  delete info;
 }
 
 InputFilter::KeystrokeCondition::KeystrokeCondition(IEventQueue *events, KeyID key, KeyModifierMask mask)
@@ -298,11 +299,13 @@ void InputFilter::SwitchToComputerAction::perform(const Event &event)
     computer = info->m_computer;
   }
 
-  // send event
-  auto *info = new Server::SwitchToComputerInfo(computer);
-  m_events->addEvent(
-      Event(EventTypes::ServerSwitchToComputer, event.getTarget(), info, Event::EventFlags::DeliverImmediately)
-  );
+  // Immediate dispatch keeps the std::string alive, without handing a C++
+  // object to the event queue's free()-based POD path.
+  Server::SwitchToComputerInfo info(computer);
+  m_events->addEvent(Event(
+      EventTypes::ServerSwitchToComputer, event.getTarget(), &info,
+      Event::EventFlags::DeliverImmediately | Event::EventFlags::DontFreeData
+  ));
 }
 
 InputFilter::SwitchInDirectionAction::SwitchInDirectionAction(IEventQueue *events, Direction direction)
@@ -431,12 +434,12 @@ InputFilter::KeystrokeAction::KeystrokeAction(IEventQueue *events, IPlatformComp
 
 InputFilter::KeystrokeAction::~KeystrokeAction()
 {
-  free(m_keyInfo);
+  delete m_keyInfo;
 }
 
 void InputFilter::KeystrokeAction::adoptInfo(IPlatformComputer::KeyInfo *info)
 {
-  free(m_keyInfo);
+  delete m_keyInfo;
   m_keyInfo = info;
 }
 
@@ -694,6 +697,45 @@ bool InputFilter::Rule::handleEvent(const Event &event)
   }
 
   return true;
+}
+
+bool InputFilter::Rule::matchesShortcut(const std::string &name, const std::string &action) const
+{
+  if (name.empty() || name.find_first_of(":*") != std::string::npos || m_activateActions.size() != 1 ||
+      !dynamic_cast<const KeystrokeCondition *>(m_condition))
+    return false;
+
+  if (action == "switch") {
+    const auto *change = dynamic_cast<const SwitchToComputerAction *>(m_activateActions.front());
+    return change && change->getComputer() == name && m_deactivateActions.empty();
+  }
+  static const std::map<std::string, KeyID> keys{
+      {"next", kKeyPageDown}, {"back", kKeyPageUp}, {"refresh", kKeyF5}, {"play", 0x20}, {"mute", kKeyAudioMute}
+  };
+  const auto expected = keys.find(action);
+  if (expected == keys.end() || m_deactivateActions.size() != 1)
+    return false;
+
+  const auto *down = dynamic_cast<const KeystrokeAction *>(m_activateActions.front());
+  const auto *up = dynamic_cast<const KeystrokeAction *>(m_deactivateActions.front());
+  if (!down || !up || !down->isOnPress() || up->isOnPress())
+    return false;
+  const auto *info = down->getInfo();
+  return info && up->getInfo() && IKeyState::KeyInfo::equal(info, up->getInfo()) && info->m_key == expected->second &&
+         info->m_mask == 0 && info->m_computers == ":" + name + ":";
+}
+
+bool InputFilter::tryShortcut(const std::string &name, const std::string &action)
+{
+  for (const auto &rule : m_ruleList) {
+    if (!rule.matchesShortcut(name, action))
+      continue;
+    rule.m_activateActions.front()->perform(Event(EventTypes::PrimaryComputerHotkeyDown, this));
+    if (action != "switch")
+      rule.m_deactivateActions.front()->perform(Event(EventTypes::PrimaryComputerHotkeyUp, this));
+    return true;
+  }
+  return false;
 }
 
 std::string InputFilter::Rule::format() const

@@ -10,16 +10,75 @@
 
 #include "base/EventQueue.h"
 
-#define SHIFT_ID_L kKeyShift_L
-#define SHIFT_ID_R kKeyShift_R
-#define SHIFT_BUTTON 57
-#define A_CHAR_ID 0x00000061
-#define A_CHAR_BUTTON 001
+#include <QLineEdit>
+#include <QScopeGuard>
+
+namespace {
+// Capture the final HID/Quartz output without posting to the active desktop.
+// Keep the production KeyMap, KeyState, modifier logic and payload construction.
+class RecordingKeys final : public OSXKeyState
+{
+public:
+  explicit RecordingKeys(IEventQueue *queue) : OSXKeyState(queue, {"en"}, false)
+  {
+    updateKeyMap();
+  }
+  struct Event
+  {
+    uint32_t type;
+    uint32_t code;
+    uint64_t flags;
+  };
+  QList<Event> hid;
+  QList<Event> quartz;
+  bool denyPost = false;
+  bool omitRead = false;
+  KeyButtonSet held;
+
+  bool pressed(KeyButton button) const
+  {
+    KeyButtonSet result;
+    pollPressedKeys(result);
+    return result.contains(button);
+  }
+
+protected:
+  void readKeys(::KeyMap &keys) const override
+  {
+    if (omitRead)
+      return;
+    auto *bits = reinterpret_cast<uint8_t *>(keys);
+    for (const auto key : held)
+      bits[(key - 1) / 8] |= 1u << ((key - 1) % 8);
+  }
+
+  kern_return_t postHIDEvent(uint32_t type, const NXEventData &event, uint32_t flags) override
+  {
+    const auto code = event.key.keyCode;
+    hid.append({type, code, flags});
+    if (denyPost)
+      return kIOReturnNotPermitted;
+    if (type == NX_KEYDOWN || (type == NX_FLAGSCHANGED && (flags & kCGEventFlagMaskShift)))
+      held.insert(code + 1);
+    else
+      held.erase(code + 1);
+    return KERN_SUCCESS;
+  }
+
+  void postCGEvent(CGEventRef event) override
+  {
+    quartz.append(
+        {CGEventGetType(event), static_cast<uint32_t>(CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)),
+         CGEventGetFlags(event)}
+    );
+  }
+};
+} // namespace
 
 void OSXKeyStateTests::initTestCase()
 {
   m_arch.init();
-  m_log.setFilter(LogLevel::Level::Verbose);
+  m_log.setFilter(LogLevel::Level::Warning);
 }
 
 void OSXKeyStateTests::mapModifiersFromOSX_OSXMask()
@@ -55,80 +114,152 @@ void OSXKeyStateTests::mapModifiersFromOSX_OSXMask()
   QCOMPARE(outMask, KeyModifierNumLock);
 }
 
+void OSXKeyStateTests::accessPreflight()
+{
+  qInfo(
+      "AX trusted=%d, CG post=%d, CG listen=%d, HID post=%d (0 granted, 1 denied, 2 unknown)", AXIsProcessTrusted(),
+      CGPreflightPostEventAccess(), CGPreflightListenEventAccess(), IOHIDCheckAccess(kIOHIDRequestTypePostEvent)
+  );
+}
+
+void OSXKeyStateTests::readUnavailable()
+{
+  EventQueue queue;
+  RecordingKeys keys(&queue);
+  keys.omitRead = true;
+  IKeyState::KeyButtonSet pressed;
+  keys.pollPressedKeys(pressed);
+  QVERIFY(pressed.empty());
+  keys.omitRead = false;
+  keys.held = {1, 8, 9, 57, 61, 128};
+  keys.pollPressedKeys(pressed);
+  QVERIFY(pressed == keys.held);
+}
+
+void OSXKeyStateTests::mappedModifiers()
+{
+  EventQueue queue;
+  RecordingKeys keys(&queue);
+  const auto checkShift = [&](KeyID id, CGKeyCode code, unsigned side) {
+    keys.fakeKeyDown(id, 0, 1, "en");
+    QVERIFY(keys.pressed(code + 1));
+    QVERIFY(keys.isKeyDown(code + 1));
+    QCOMPARE(keys.hid.last().type, NX_FLAGSCHANGED);
+    QCOMPARE(keys.hid.last().code, code);
+    QCOMPARE(keys.hid.last().flags, kCGEventFlagMaskShift | side);
+    QVERIFY(keys.fakeKeyUp(1));
+    QVERIFY(!keys.pressed(code + 1));
+    QCOMPARE(keys.hid.last().type, NX_FLAGSCHANGED);
+    QCOMPARE(keys.hid.last().code, code);
+    QCOMPARE(keys.hid.last().flags, 0u);
+  };
+  checkShift(kKeyShift_L, kVK_Shift, NX_DEVICELSHIFTKEYMASK);
+  checkShift(kKeyShift_R, kVK_RightShift, NX_DEVICERSHIFTKEYMASK);
+  QCOMPARE(keys.hid.size(), 4);
+  QVERIFY(keys.quartz.empty());
+}
+
+void OSXKeyStateTests::mappedCharacter()
+{
+  EventQueue queue;
+  RecordingKeys keys(&queue);
+  uint32_t code = 0, mask = 0;
+  QVERIFY(keys.mapDeskflowHotKeyToMac('a', 0, code, mask));
+  for (const auto modifiers : {KeyModifierMask(0), KeyModifierMask(KeyModifierShift)}) {
+    keys.fakeKeyDown('a', modifiers, 1, "en");
+    QVERIFY(keys.pressed(code + 1));
+    QCOMPARE(keys.hid.last().type, NX_KEYDOWN);
+    QCOMPARE(keys.hid.last().code, code);
+    QVERIFY(keys.fakeKeyUp(1));
+    QCOMPARE(keys.hid.last().type, NX_KEYUP);
+    QCOMPARE(keys.hid.last().code, code);
+    QVERIFY(!keys.pressed(code + 1));
+  }
+  QVERIFY(keys.quartz.empty());
+}
+
+void OSXKeyStateTests::quartzFallback()
+{
+  EventQueue queue;
+  RecordingKeys keys(&queue);
+  keys.denyPost = true;
+  keys.fakeKeyDown(kKeyShift_L, 0, 1, "en");
+  keys.fakeKeyDown('A', KeyModifierShift, 2, "en");
+  QVERIFY(keys.fakeKeyUp(2));
+  QVERIFY(keys.fakeKeyUp(1));
+  QCOMPARE(keys.quartz.size(), 4);
+  QCOMPARE(keys.quartz.at(0).code, kVK_Shift);
+  QCOMPARE(keys.quartz.at(1).type, kCGEventKeyDown);
+  QCOMPARE(keys.quartz.at(1).code, keys.hid.at(1).code);
+  QVERIFY(keys.quartz.at(1).flags & kCGEventFlagMaskShift);
+  QCOMPARE(keys.quartz.at(2).type, kCGEventKeyUp);
+  QCOMPARE(keys.quartz.at(3).flags, 0u);
+  QVERIFY(keys.held.empty());
+}
+
+void OSXKeyStateTests::cleanupAfterInterruption()
+{
+  EventQueue queue;
+  RecordingKeys keys(&queue);
+  keys.fakeKeyDown(kKeyShift_R, 0, 1, "en");
+  keys.fakeKeyDown('A', KeyModifierShift, 2, "en");
+  QVERIFY(!keys.held.empty());
+  keys.fakeAllKeysUp();
+  QVERIFY(keys.held.empty());
+  QVERIFY(!keys.fakeKeyUp(1));
+  QVERIFY(!keys.fakeKeyUp(2));
+  QCOMPARE(keys.getModifierStateAsOSXFlags(), 0u);
+}
+
+// Only run live tests in a dedicated, interactive desktop session. Capturing
+// the focused window is unsafe in unattended CI, even if the process is trusted.
+void OSXKeyStateTests::nativeRoundTrip(KeyID key, KeyModifierMask mask, CGKeyCode code)
+{
+  if (qEnvironmentVariable("DESKFLOW_TEST_NATIVE_KEYS") != "1")
+    QSKIP("Real keyboard injection is opt-in. Set DESKFLOW_TEST_NATIVE_KEYS=1 on a dedicated macOS test desktop.");
+  if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess() ||
+      IOHIDCheckAccess(kIOHIDRequestTypePostEvent) != kIOHIDAccessTypeGranted)
+    QSKIP("macOS does not authorize this test process to post keyboard events.");
+  if (QGuiApplication::platformName() != "cocoa")
+    QSKIP("A focused Cocoa window is required for live keyboard tests.");
+
+  EventQueue queue;
+  OSXKeyState keys(&queue, {"en"}, false);
+  keys.updateKeyMap();
+  QLineEdit target;
+  target.setWindowTitle("Deskflow keyboard test");
+  target.show();
+  target.activateWindow();
+  target.setFocus();
+  QTRY_VERIFY_WITH_TIMEOUT(target.isActiveWindow() && target.hasFocus(), 2000);
+  const auto pressed = [&] {
+    IKeyState::KeyButtonSet result;
+    keys.pollPressedKeys(result);
+    return result.contains(code + 1);
+  };
+  QVERIFY(!pressed());
+  const auto release = qScopeGuard([&] { keys.fakeAllKeysUp(); });
+  keys.fakeKeyDown(key, mask, 1, "en");
+  QTRY_VERIFY_WITH_TIMEOUT(pressed(), 1000);
+  QVERIFY(keys.fakeKeyUp(1));
+  QTRY_VERIFY_WITH_TIMEOUT(!pressed(), 1000);
+}
+
 void OSXKeyStateTests::fakePollShift()
 {
-  deskflow::KeyMap keyMap;
-  EventQueue eventQueue;
-  OSXKeyState keyState(&eventQueue, keyMap, {"en"}, true);
-  keyState.updateKeyMap();
-
-  keyState.fakeKeyDown(SHIFT_ID_L, 0, 1, "en");
-  QVERIFY(isKeyPressed(keyState, SHIFT_BUTTON));
-
-  keyState.fakeKeyUp(1);
-  QVERIFY(!isKeyPressed(keyState, SHIFT_BUTTON));
-
-  keyState.fakeKeyDown(SHIFT_ID_R, 0, 2, "en");
-  QVERIFY(isKeyPressed(keyState, SHIFT_BUTTON));
-
-  keyState.fakeKeyUp(2);
-  QVERIFY(!isKeyPressed(keyState, SHIFT_BUTTON));
+  nativeRoundTrip(kKeyShift_L, 0, kVK_Shift);
+  if (!QTest::currentTestResolved())
+    nativeRoundTrip(kKeyShift_R, 0, kVK_RightShift);
 }
 
 void OSXKeyStateTests::fakePollChar()
 {
-  deskflow::KeyMap keyMap;
-  EventQueue eventQueue;
-  OSXKeyState keyState(&eventQueue, keyMap, {"en"}, true);
-  keyState.updateKeyMap();
-
-  keyState.fakeKeyDown(A_CHAR_ID, 0, 1, "en");
-  QVERIFY(isKeyPressed(keyState, A_CHAR_BUTTON));
-
-  keyState.fakeKeyUp(1);
-  QVERIFY(!isKeyPressed(keyState, A_CHAR_BUTTON));
-
-  // HACK: delete the key in case it was typed into a text editor.
-  // we should really set focus to an invisible window.
-  keyState.fakeKeyDown(kKeyBackSpace, 0, 2, "en");
-  keyState.fakeKeyUp(2);
+  nativeRoundTrip('a', 0, kVK_ANSI_A);
 }
 
 void OSXKeyStateTests::fakePollCharWithModifier()
 {
-  deskflow::KeyMap keyMap;
-  EventQueue eventQueue;
-  OSXKeyState keyState(&eventQueue, keyMap, {"en"}, true);
-  keyState.updateKeyMap();
-
-  keyState.fakeKeyDown(A_CHAR_ID, KeyModifierShift, 1, "en");
-  QVERIFY(isKeyPressed(keyState, A_CHAR_BUTTON));
-
-  keyState.fakeKeyUp(1);
-  QVERIFY(!isKeyPressed(keyState, A_CHAR_BUTTON));
-
-  // HACK: delete the key in case it was typed into a text editor.
-  // we should really set focus to an invisible window.
-  keyState.fakeKeyDown(kKeyBackSpace, 0, 2, "en");
-  keyState.fakeKeyUp(2);
-}
-
-bool OSXKeyStateTests::isKeyPressed(const OSXKeyState &keyState, KeyButton button)
-{
-  // HACK: allow os to realize key state changes.
-  Arch::sleep(.2);
-
-  IKeyState::KeyButtonSet pressed;
-  keyState.pollPressedKeys(pressed);
-
-  IKeyState::KeyButtonSet::const_iterator it;
-  for (it = pressed.begin(); it != pressed.end(); ++it) {
-    LOG_DEBUG("checking key %d", *it);
-    if (*it == button) {
-      return true;
-    }
-  }
-  return false;
+  nativeRoundTrip('a', KeyModifierShift, kVK_ANSI_A);
 }
 
 QTEST_MAIN(OSXKeyStateTests)

@@ -11,6 +11,8 @@
 #include "base/IEventQueue.h"
 #include "base/Log.h"
 #include "deskflow/AppUtil.h"
+#include "deskflow/ClipboardRules.h"
+#include "deskflow/ClipboardSource.h"
 #include "deskflow/Computer.h"
 #include "deskflow/DeskflowException.h"
 #include "deskflow/IPlatformComputer.h"
@@ -18,6 +20,7 @@
 #include "deskflow/PacketStreamFilter.h"
 #include "deskflow/ProtocolTypes.h"
 #include "deskflow/StreamChunker.h"
+#include "deskflow/ipc/ControlMessage.h"
 #include "deskflow/ipc/CoreIpc.h"
 #include "net/TCPSocket.h"
 #include "server/ClientListener.h"
@@ -57,7 +60,10 @@ Server::Server(ServerConfig &config, PrimaryClient *primaryClient, deskflow::Com
 
   // clear clipboards
   for (auto &clipboard : m_clipboards) {
-    clipboard.m_clipboardOwner = primaryName;
+    // When resuming sharing, wait for a fresh grab instead of replaying the
+    // primary's pre-existing clipboard on the first screen switch.
+    if (!Settings::value(deskflow::clipboard::kPauseUntil).isValid())
+      clipboard.m_clipboardOwner = primaryName;
     clipboard.m_clipboardSeqNum = m_seqNum;
     if (clipboard.m_clipboard.open(0)) {
       clipboard.m_clipboard.empty();
@@ -499,15 +505,11 @@ void Server::switchComputer(BaseClientProxy *dst, int32_t x, int32_t y, bool for
     if (m_enableClipboard) {
       // send the clipboard data to new active computer
       for (ClipboardID id = 0; id < kClipboardEnd; ++id) {
-        // Hackity hackity hack
-        if (m_clipboards[id].m_clipboard.marshall().size() > (m_maximumClipboardSize * 1024)) {
-          continue;
-        }
-        m_active->setClipboard(id, &m_clipboards[id].m_clipboard);
+        sendClipboard(id);
       }
     }
 
-    auto *info = new Server::SwitchToComputerInfo(m_active->getName());
+    auto *info = new Server::SwitchToComputerInfo(getName(m_active));
     m_events->addEvent(Event(EventTypes::ServerComputerSwitched, this, info));
   } else {
     m_active->mouseMove(x, y);
@@ -527,6 +529,30 @@ void Server::jumpToComputer(BaseClientProxy *newComputer)
   newComputer->getJumpCursorPos(x, y);
 
   switchComputer(newComputer, x, y, false);
+}
+
+bool Server::requestControl(const deskflow::core::ipc::ControlMessage &request)
+{
+  if (!request.valid() || m_activeSaver || isLockedToComputer())
+    return false;
+  const auto name = request.name.toStdString();
+  const auto target = m_clients.find(name);
+  if (target == m_clients.end())
+    return false;
+
+  if (request.action != "focus") {
+    if (Settings::value(Settings::Server::ExternalConfig).toBool() ||
+        (target->second == m_primaryClient && request.action != "switch"))
+      return false;
+    if (!m_inputFilter->tryShortcut(name, request.action.toStdString()))
+      return false;
+    return request.action != "switch" || m_active == target->second;
+  }
+
+  // As with a physical hotkey, only switchComputer can report actual focus.
+  if (m_active != target->second)
+    jumpToComputer(target->second);
+  return m_active == target->second;
 }
 
 float Server::mapToFraction(const BaseClientProxy *client, Direction dir, int32_t x, int32_t y) const
@@ -1077,6 +1103,13 @@ void Server::sendOptions(BaseClientProxy *client) const
     }
   }
 
+  // Legacy clients understand the existing sharing flag. Disable their
+  // uploads when no representation is permitted in that direction.
+  if (client != m_primaryClient && !clipboardFormats(getName(client), m_primaryClient)) {
+    optionsList.push_back(kOptionClipboardSharing);
+    optionsList.push_back(0);
+  }
+
   // send the options
   client->resetOptions();
   client->setOptions(optionsList);
@@ -1172,7 +1205,7 @@ void Server::handleClipboardGrabbed(const Event &event, BaseClientProxy *grabber
   }
 
   // ignore events from unknown clients
-  if (!m_clientSet.contains(grabber)) {
+  if (!m_clientSet.contains(grabber) || !clipboardFormats(getName(grabber), m_primaryClient)) {
     return;
   }
   const auto *info = static_cast<const IComputer::ClipboardInfo *>(event.getData());
@@ -1191,6 +1224,7 @@ void Server::handleClipboardGrabbed(const Event &event, BaseClientProxy *grabber
       clipboard.m_clipboardOwner.c_str()
   );
   clipboard.m_clipboardOwner = getName(grabber);
+  clipboard.m_sourceApp.clear();
   clipboard.m_clipboardSeqNum = info->m_sequenceNumber;
 
   // clear the clipboard data (since it's not known at this point)
@@ -1206,8 +1240,11 @@ void Server::handleClipboardGrabbed(const Event &event, BaseClientProxy *grabber
     BaseClientProxy *client = index->second;
     if (client == grabber) {
       client->setClipboardDirty(info->m_id, false);
-    } else {
+    } else if (clipboardFormats(clipboard.m_clipboardOwner, client) == deskflow::clipboard::kAll) {
       client->grabClipboard(info->m_id);
+    } else {
+      // Don't clear a destination until we know an allowed format exists.
+      client->setClipboardDirty(info->m_id, false);
     }
   }
 
@@ -1443,9 +1480,38 @@ void Server::handleLockCursorToComputerEvent(const Event &event)
   }
 }
 
+unsigned Server::clipboardFormats(const std::string &owner, const BaseClientProxy *target, const QString &sourceApp) const
+{
+  if (!m_enableClipboard || !m_maximumClipboardSize || owner.empty())
+    return 0;
+  const auto source = owner == getName(m_primaryClient) ? QString{} : QString::fromStdString(owner);
+  const auto destination = target == m_primaryClient ? QString{} : QString::fromStdString(getName(target));
+  return deskflow::clipboard::route(source, destination, sourceApp);
+}
+
+void Server::sendClipboard(ClipboardID id)
+{
+  const auto &item = m_clipboards[id];
+  if (item.m_clipboardOwner == getName(m_active) || !m_clients.contains(item.m_clipboardOwner) ||
+      item.m_clipboardData.size() > getMaximumClipboardSizeBytes())
+    return;
+
+  const auto formats = clipboardFormats(item.m_clipboardOwner, m_active, item.m_sourceApp);
+  if (formats == deskflow::clipboard::kAll) {
+    m_active->setClipboard(id, &item.m_clipboard);
+  } else if (formats) {
+    Clipboard filtered;
+    if (deskflow::clipboard::filter(item.m_clipboard, formats, &filtered))
+      m_active->setClipboard(id, &filtered);
+  }
+}
+
 void Server::onClipboardChanged(const BaseClientProxy *sender, ClipboardID id, uint32_t seqNum)
 {
   ClipboardInfo &clipboard = m_clipboards[id];
+  auto formats = clipboardFormats(clipboard.m_clipboardOwner, m_primaryClient);
+  if (!formats || getName(sender) != clipboard.m_clipboardOwner)
+    return;
 
   // ignore update if sequence number is old
   if (seqNum < clipboard.m_clipboardSeqNum) {
@@ -1453,36 +1519,69 @@ void Server::onClipboardChanged(const BaseClientProxy *sender, ClipboardID id, u
     return;
   }
 
-  // should be the expected client
-  assert(sender == m_clients.find(clipboard.m_clipboardOwner)->second);
+  // Do not put a disallowed representation into the shared clipboard cache.
+  const auto source = sender == m_primaryClient && deskflow::clipboard::requiresSource()
+                         ? deskflow::clipboard::Source::capture()
+                         : deskflow::clipboard::Source{};
+  const auto sourceApp = source.owner();
+  if (sender == m_primaryClient) {
+    // If every connected peer is manual, paused or excluded, avoid reading the
+    // local clipboard altogether. Cache only formats with a permitted recipient.
+    formats = 0;
+    for (const auto &[name, client] : m_clients) {
+      if (client != sender)
+        formats |= clipboardFormats(clipboard.m_clipboardOwner, client, sourceApp);
+    }
+    if (!formats)
+      return;
+  }
+  Clipboard incoming;
+  if (!sender->getClipboard(id, &incoming) || source.owner() != sourceApp)
+    return;
+  Clipboard filtered;
+  const Clipboard *allowedData = &incoming;
+  if (formats != deskflow::clipboard::kAll) {
+    if (!deskflow::clipboard::filter(incoming, formats, &filtered))
+      return;
+    allowedData = &filtered;
+  }
 
-  // get data
-  sender->getClipboard(id, &clipboard.m_clipboard);
-
-  std::string data = clipboard.m_clipboard.marshall();
-  if (data.size() > m_maximumClipboardSize * 1024) {
-    LOG_WARN("not sending clipboard data, exceeds limit: %i KB", m_maximumClipboardSize);
+  auto data = allowedData->marshall();
+  if (data.size() > getMaximumClipboardSizeBytes()) {
+    LOG_WARN("not sending clipboard data, exceeds limit: %zu KB", m_maximumClipboardSize);
     return;
   }
 
   // ignore if data hasn't changed
-  if (data == clipboard.m_clipboardData) {
+  if (data == clipboard.m_clipboardData && sourceApp == clipboard.m_sourceApp) {
     LOG_DEBUG("ignored computer \"%s\" update of clipboard %d (unchanged)", clipboard.m_clipboardOwner.c_str(), id);
     return;
   }
 
   // got new data
+  if (!IClipboard::copy(&clipboard.m_clipboard, allowedData))
+    return;
   LOG_INFO("computer \"%s\" updated clipboard %d", clipboard.m_clipboardOwner.c_str(), id);
-  clipboard.m_clipboardData = data;
+  clipboard.m_clipboardData = std::move(data);
+  clipboard.m_sourceApp = sourceApp;
 
   // tell all clients except the sender that the clipboard is dirty
   for (ClientList::const_iterator index = m_clients.begin(); index != m_clients.end(); ++index) {
     BaseClientProxy *client = index->second;
-    client->setClipboardDirty(id, client != sender);
+    const auto allowed = clipboardFormats(clipboard.m_clipboardOwner, client, sourceApp);
+    if (client == sender || !allowed) {
+      client->setClipboardDirty(id, false);
+    } else if (allowed == deskflow::clipboard::kAll && clipboardFormats(clipboard.m_clipboardOwner, client)) {
+      client->setClipboardDirty(id, true);
+    } else if (deskflow::clipboard::filter(clipboard.m_clipboard, allowed)) {
+      client->grabClipboard(id);
+    } else {
+      client->setClipboardDirty(id, false);
+    }
   }
 
   // send the new clipboard to the active computer
-  m_active->setClipboard(id, &clipboard.m_clipboard);
+  sendClipboard(id);
 }
 
 void Server::onScreensaver(bool activated)
@@ -2055,6 +2154,8 @@ void Server::forceLeaveClient(const BaseClientProxy *client)
     // screen saver)
     if (m_activeSaver == nullptr) {
       m_primaryClient->enter(m_x, m_y, m_seqNum, m_primaryClient->getToggleMask(), false);
+      auto *info = new Server::SwitchToComputerInfo(getName(m_primaryClient));
+      m_events->addEvent(Event(EventTypes::ServerComputerSwitched, this, info));
     }
   }
 

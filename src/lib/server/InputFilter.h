@@ -339,6 +339,7 @@ public:
 
     // event handling
     bool handleEvent(const Event &e);
+    bool matchesShortcut(const std::string &name, const std::string &action) const;
 
     // convert rule to a string
     std::string format() const;
@@ -353,6 +354,7 @@ public:
     const Action &getAction(bool onActivation, uint32_t index) const;
 
   private:
+    friend class InputFilter;
     void clear();
     void copy(const Rule &);
 
@@ -380,6 +382,9 @@ public:
 
   // get rule by index
   Rule &getRule(uint32_t index);
+
+  // Only a single, configured action with a matching target can be tried.
+  bool tryShortcut(const std::string &name, const std::string &action);
 
   // enable event filtering using the given primary client.  disable
   // if client is nullptr.

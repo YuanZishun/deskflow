@@ -15,14 +15,19 @@ class OSXKeyStateTests : public QObject
   Q_OBJECT
 private Q_SLOTS:
   void initTestCase();
-  // Test are run in order top to bottom
+  void accessPreflight();
+  void readUnavailable();
+  void mappedModifiers();
+  void mappedCharacter();
+  void quartzFallback();
+  void cleanupAfterInterruption();
   void mapModifiersFromOSX_OSXMask();
   void fakePollShift();
   void fakePollChar();
   void fakePollCharWithModifier();
 
 private:
-  bool isKeyPressed(const OSXKeyState &keyState, KeyButton button);
+  void nativeRoundTrip(KeyID key, KeyModifierMask mask, CGKeyCode code);
   Arch m_arch;
   Log m_log;
 };

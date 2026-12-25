@@ -5,6 +5,12 @@
 # calling CMAKE_CURRENT_LIST_DIR after include would return the wrong scope var
 set(MY_DIR ${CMAKE_CURRENT_LIST_DIR})
 
+option(DESKFLOW_QUICK_RPM "Build an isolated Deskflow Quick test package for Fedora" OFF)
+if(DESKFLOW_QUICK_RPM)
+  include("${MY_DIR}/quick-rpm.cmake")
+  return()
+endif()
+
 # Install our desktop file
 install(
   FILES ${MY_DIR}/${CMAKE_PROJECT_REV_FQDN}.desktop

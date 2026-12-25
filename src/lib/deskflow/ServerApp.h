@@ -39,6 +39,9 @@ class ISocketFactory;
 namespace deskflow {
 class ServerArgs;
 }
+namespace deskflow::core::ipc {
+class ParentControl;
+}
 
 class ServerApp : public App
 {
@@ -46,7 +49,7 @@ class ServerApp : public App
 
 public:
   explicit ServerApp(IEventQueue *events, const QString &processName = QString());
-  ~ServerApp() override = default;
+  ~ServerApp() override;
 
   //
   // IApp overrides
@@ -102,11 +105,11 @@ public:
   }
 
 private:
-  void handleComputerSwitched() const;
   std::unique_ptr<ISocketFactory> getSocketFactory() const;
   NetworkAddress getAddress(const NetworkAddress &address) const;
 
   bool m_suspended = false;
+  bool m_acceptControl = false;
   Server *m_server = nullptr;
   ServerState m_serverState = ServerState::Uninitialized;
   deskflow::Computer *m_serverComputer = nullptr;
@@ -116,4 +119,5 @@ private:
   NetworkAddress *m_deskflowAddress = nullptr;
   std::string m_name;
   std::shared_ptr<deskflow::server::Config> m_config;
+  std::unique_ptr<deskflow::core::ipc::ParentControl> m_control;
 };

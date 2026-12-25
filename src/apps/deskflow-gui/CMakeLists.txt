@@ -49,6 +49,11 @@ target_link_libraries(
   Qt6::Widgets
   Qt6::Network)
 
+if(BUILD_QUICK_UI)
+  target_compile_definitions(${target} PRIVATE DESKFLOW_QUICK_UI)
+  target_link_libraries(${target} quick_ui)
+endif()
+
 install(
   TARGETS ${target}
   RUNTIME_DEPENDENCY_SET guiDeps
@@ -67,6 +72,11 @@ if(WIN32)
   )
 
   set(QT_DEPENDS_DIR ${CMAKE_BINARY_DIR}/qt-depends)
+  if(BUILD_QUICK_UI)
+    set(DEPLOY_QML --qmldir "${PROJECT_SOURCE_DIR}/src/lib/gui/quick/qml")
+  else()
+    set(DEPLOY_QML --no-quick-import)
+  endif()
 
   add_custom_command(
     TARGET ${target} POST_BUILD
@@ -74,7 +84,7 @@ if(WIN32)
       --no-compiler-runtime
       --no-system-d3d-compiler
       --no-opengl-sw
-      --no-quick-import
+      ${DEPLOY_QML}
       --dir "${QT_DEPENDS_DIR}"
       --plugindir "${QT_DEPENDS_DIR}/plugins"
       $<TARGET_FILE:${target}>

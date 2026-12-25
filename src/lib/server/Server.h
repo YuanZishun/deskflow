@@ -30,6 +30,9 @@ class InputFilter;
 namespace deskflow {
 class Computer;
 }
+namespace deskflow::core::ipc {
+struct ControlMessage;
+}
 class IEventQueue;
 class Thread;
 class ClientListener;
@@ -170,6 +173,7 @@ public:
   The caller can also just destroy this object to force the disconnection.
   */
   void disconnect();
+  bool requestControl(const deskflow::core::ipc::ControlMessage &request);
 
   //! Store ClientListener pointer
   void setListener(ClientListener *p)
@@ -327,6 +331,8 @@ private:
 
   // event processing
   void onClipboardChanged(const BaseClientProxy *sender, ClipboardID id, uint32_t seqNum);
+  unsigned clipboardFormats(const std::string &owner, const BaseClientProxy *target, const QString &sourceApp = {}) const;
+  void sendClipboard(ClipboardID id);
   void onScreensaver(bool activated);
   void onKeyDown(KeyID, KeyModifierMask, KeyButton, const std::string &, const char *computers);
   void onKeyUp(KeyID, KeyModifierMask, KeyButton, const char *computers);
@@ -370,6 +376,7 @@ private:
     Clipboard m_clipboard;
     std::string m_clipboardData;
     std::string m_clipboardOwner;
+    QString m_sourceApp;
     uint32_t m_clipboardSeqNum = 0;
   };
   // Order suggested by clang

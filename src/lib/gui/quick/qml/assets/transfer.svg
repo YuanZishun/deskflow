@@ -1,0 +1,13 @@
+<!-- SPDX-FileCopyrightText: (C) 2026 Deskflow Developers -->
+<!-- SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 94" >
+ <defs><linearGradient id="drop-front" x2=".2" y2="1"><stop stop-color="#80c2ff"/><stop offset=".6" stop-color="#498dfe"/><stop offset="1" stop-color="#3367ee"/></linearGradient>
+ <linearGradient id="drop-back" x2=".25" y2="1"><stop stop-color="#6593ff"/><stop offset="1" stop-color="#2357e5"/></linearGradient></defs>
+ <ellipse cx="82" cy="83" rx="52" ry="6" fill="#587ee3" opacity=".12"/>
+ <path fill="url(#drop-back)" d="M35 31q0-6 6-6h26l9 7h45q6 0 6 6v40H35Z"/>
+ <g transform="rotate(-13 66 53)"><rect x="49" y="15" width="43" height="56" rx="5" fill="#fff"/><path d="M57 26h14m-14 7h27m-27 7h22" stroke="#98bcf9" stroke-width="3.5" stroke-linecap="round"/></g>
+ <g transform="rotate(12 104 46)"><rect x="79" y="9" width="42" height="56" rx="5" fill="#c3d5fb"/><rect x="80" y="9" width="42" height="56" rx="5" fill="#fff"/><rect x="84" y="13" width="34" height="32" rx="3" fill="#cbe5ff"/><circle cx="108" cy="22" r="4" fill="#fff"/><path d="m84 37 12-12 7 8 7-5 8 9v8H84Z" fill="#8bb4ff"/></g>
+ <path d="M31 45q-1-6 6-6h90q7 0 6 6l-6 33q-1 6-7 6H44q-6 0-7-6Z" fill="url(#drop-front)" stroke="#fff" stroke-opacity=".56"/>
+ <path d="M82 72V51m-9 9 9-9 9 9" fill="none" stroke="#fff" stroke-width="4.3" stroke-linecap="round" stroke-linejoin="round"/>
+ <path d="M19 22v8m-4-4h8m119 26v10m-5-5h10" stroke="#76a4f9" stroke-width="2.3" stroke-linecap="round"/><circle cx="141" cy="28" r="2.6" fill="#a7bffd"/><circle cx="21" cy="67" r="3.2" fill="#8db7ff"/>
+</svg>

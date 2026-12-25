@@ -50,14 +50,38 @@ public:
   void save(QFile &file) const;
   bool isFull() const;
   void commit();
+  bool apply(ServerConfig candidate);
   int numComputers() const;
   QString getServerName() const;
   void updateServerName();
   QString configFile() const;
   bool useExternalConfig() const;
+  bool ensureServer();
   void addClient(const QString &clientName);
+  void setHotkeys(const HotkeyList &keys)
+  {
+    m_Hotkeys = keys;
+  }
+  bool mapModifiers(const QString &name, KeyboardModifier superKey, KeyboardModifier control, KeyboardModifier alt);
+
+  // The four positions retain the original Computer objects and all their per-device settings.
+  // An empty list denotes a grid that cannot be represented by the four-way editor.
+  QStringList gridNeighbors() const;
+  bool moveNeighbor(int from, int to);
+
+  struct RightEdge
+  {
+    QString top;
+    QString bottom;
+    int percent = 0; // Cut position for two devices, symmetric margin for a single device.
+
+    bool operator==(const RightEdge &) const = default;
+  };
+  RightEdge rightEdge() const;
+  bool setRightEdge(const RightEdge &edge);
 
 private:
+  QList<int> neighborIndices() const;
   void recall();
   void setupComputers();
   QSettingsProxy &settings();
@@ -87,6 +111,7 @@ private:
   HotkeyList m_Hotkeys;
 
   ComputerList m_computers;
+  RightEdge m_rightEdge;
   int m_columns;
   int m_rows;
 };

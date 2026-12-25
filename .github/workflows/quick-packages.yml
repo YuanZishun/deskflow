@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: (C) 2026 Deskflow Developers
+# SPDX-License-Identifier: MIT
+
+name: Deskflow Quick packages
+
+on:
+  push:
+    branches: [feat/qt-quick-ui]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS 15+ · Apple Silicon
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          brew install openssl@3 ninja
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/build-tools"
+          "$RUNNER_TEMP/build-tools/bin/pip" install 'cmake==3.31.10'
+          echo "$RUNNER_TEMP/build-tools/bin" >> "$GITHUB_PATH"
+      - name: Install Qt
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.10.3'
+          host: mac
+          target: desktop
+          arch: clang_64
+          modules: qtshadertools
+          cache: true
+          cache-key-prefix: deskflow-quick-macos-arm64
+      - name: Build, test and verify the extracted application
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '4'
+        run: zsh deploy/mac/build-quick-test.zsh dist
+      - id: package
+        name: Upload tested ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/Deskflow-Quick-macOS-arm64.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - name: Download and launch instructions
+        env:
+          DOWNLOAD: ${{ steps.package.outputs.artifact-url }}
+        run: |
+          {
+            echo "### [Download macOS arm64 ZIP]($DOWNLOAD)"
+            echo 'Extract on the internal disk and run `Deskflow-Quick.command`. Local test signature only.'
+            echo
+            echo 'SHA-256'
+            cat dist/*.zip.sha256
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  fedora:
+    name: Fedora 45 · ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test, then install and smoke-test in a clean Fedora container
+        env:
+          ARCH: ${{ matrix.arch }}
+          CMAKE_BUILD_PARALLEL_LEVEL: '4'
+        run: bash deploy/linux/build-quick-rpm.sh container 45 "$ARCH"
+      - id: package
+        name: Upload tested RPM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/fedora-45-${{ matrix.arch }}/deskflow-quick-*.rpm
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - name: Download and install instructions
+        env:
+          DOWNLOAD: ${{ steps.package.outputs.artifact-url }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          {
+            echo "### [Download Fedora 45 $ARCH RPM]($DOWNLOAD)"
+            echo 'Check `uname -m`. Install the matching file with `sudo dnf install ./<filename>.rpm` and launch `deskflow-quick`.'
+            echo
+            echo 'SHA-256'
+            cat dist/fedora-45-"$ARCH"/*.rpm.sha256
+          } >> "$GITHUB_STEP_SUMMARY"

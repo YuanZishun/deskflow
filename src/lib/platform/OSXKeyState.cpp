@@ -141,7 +141,9 @@ io_connect_t getService(io_iterator_t iter)
   auto nextIterator = IOIteratorNext(iter);
 
   if (nextIterator) {
-    IOServiceOpen(nextIterator, mach_task_self(), kIOHIDParamConnectType, &service);
+    const auto result = IOServiceOpen(nextIterator, mach_task_self(), kIOHIDParamConnectType, &service);
+    if (result != KERN_SUCCESS)
+      LOG_WARN("cannot open HID event driver: 0x%08x (%s)", result, mach_error_string(result));
     IOObjectRelease(nextIterator);
   }
 
@@ -491,10 +493,16 @@ int32_t OSXKeyState::pollActiveGroup() const
   return 0;
 }
 
+void OSXKeyState::readKeys(::KeyMap &keys) const
+{
+  GetKeys(keys);
+}
+
 void OSXKeyState::pollPressedKeys(KeyButtonSet &pressedKeys) const
 {
-  ::KeyMap km;
-  GetKeys(km);
+  // GetKeys has no return value and can leave the buffer untouched without access.
+  ::KeyMap km{};
+  readKeys(km);
   const uint8_t *m = reinterpret_cast<const uint8_t *>(km);
   for (uint32_t i = 0; i < 16; ++i) {
     for (uint32_t j = 0; j < 8; ++j) {
@@ -642,25 +650,25 @@ void OSXKeyState::setKeyboardModifiers(CGKeyCode virtualKey, bool keyDown)
 
 kern_return_t OSXKeyState::postHIDVirtualKey(uint8_t virtualKey, bool postDown)
 {
-  NXEventData event;
-  bzero(&event, sizeof(NXEventData));
-  auto driver = getEventDriver();
-  kern_return_t result = KERN_FAILURE;
+  NXEventData event{};
+  // Some input methods interpret a missing keyCode on a modifier as 'a'.
+  event.key.keyCode = virtualKey;
+  if (isModifier(virtualKey))
+    return postHIDEvent(NX_FLAGSCHANGED, event, getKeyboardEventFlags());
+  return postHIDEvent(postDown ? NX_KEYDOWN : NX_KEYUP, event, 0);
+}
 
-  if (driver) {
-    // Gotcha: `keyCode` must be set for all event types (including modifier key press);
-    // the default zero value is interpreted as the 'a' key by some input methods (e.g. Chinese).
-    event.key.keyCode = virtualKey;
-    if (isModifier(virtualKey)) {
-      result =
-          IOHIDPostEvent(driver, NX_FLAGSCHANGED, {0, 0}, &event, kNXEventDataVersion, getKeyboardEventFlags(), true);
-    } else {
-      const auto eventType = postDown ? NX_KEYDOWN : NX_KEYUP;
-      result = IOHIDPostEvent(driver, eventType, {0, 0}, &event, kNXEventDataVersion, 0, false);
-    }
-  }
+kern_return_t OSXKeyState::postHIDEvent(uint32_t type, const NXEventData &event, uint32_t flags)
+{
+  const auto driver = getEventDriver();
+  if (!driver)
+    return KERN_FAILURE;
+  return IOHIDPostEvent(driver, type, {0, 0}, &event, kNXEventDataVersion, flags, type == NX_FLAGSCHANGED);
+}
 
-  return result;
+void OSXKeyState::postCGEvent(CGEventRef event)
+{
+  CGEventPost(kCGHIDEventTap, event);
 }
 
 void OSXKeyState::postKeyboardKey(CGKeyCode virtualKey, bool keyDown)
@@ -668,7 +676,7 @@ void OSXKeyState::postKeyboardKey(CGKeyCode virtualKey, bool keyDown)
   CGEventRef event = CGEventCreateKeyboardEvent(nullptr, virtualKey, keyDown);
   if (event) {
     CGEventSetFlags(event, getKeyboardEventFlags());
-    CGEventPost(kCGHIDEventTap, event);
+    postCGEvent(event);
     CFRelease(event);
   } else {
     LOG_CRIT("unable to create keyboard event for keystroke");
@@ -690,8 +698,8 @@ void OSXKeyState::fakeKey(const Keystroke &keystroke)
     );
 
     setKeyboardModifiers(virtualKey, keyDown);
-    if (postHIDVirtualKey(virtualKey, keyDown) != KERN_SUCCESS) {
-      LOG_WARN("fail to post hid event");
+    if (const auto result = postHIDVirtualKey(virtualKey, keyDown); result != KERN_SUCCESS) {
+      LOG_WARN("HID post failed (0x%08x), trying Core Graphics", result);
       postKeyboardKey(virtualKey, keyDown);
     }
 

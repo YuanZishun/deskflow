@@ -16,6 +16,7 @@ static const struct
   const char *name;
 } keyname[] = {
     {Qt::Key_Space, "Space"},
+    {Qt::Key_Super_L, "Super"},
     {Qt::Key_Escape, "Escape"},
     {Qt::Key_Tab, "Tab"},
     {Qt::Key_Backtab, "LeftTab"},

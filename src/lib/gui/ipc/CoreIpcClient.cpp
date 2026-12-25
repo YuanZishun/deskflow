@@ -6,13 +6,12 @@
 
 #include "CoreIpcClient.h"
 
-#include "common/Constants.h"
-
 #include <QString>
 
 namespace deskflow::gui::ipc {
 
-CoreIpcClient::CoreIpcClient(QObject *parent) : IpcClient(parent, kCoreIpcName, QStringLiteral("core"))
+CoreIpcClient::CoreIpcClient(QObject *parent, const QString &socketName)
+    : IpcClient(parent, socketName, QStringLiteral("core"))
 {
   // do nothing
 }

@@ -16,6 +16,10 @@
 #include "gui/MainWindow.h"
 #include "gui/Messages.h"
 #include "gui/StyleUtils.h"
+#ifdef DESKFLOW_QUICK_UI
+#include "gui/quick/QuickWindow.h"
+#include <QTemporaryDir>
+#endif
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -25,8 +29,7 @@
 #include <QSharedMemory>
 
 #if defined(Q_OS_MACOS)
-#include <Carbon/Carbon.h>
-#include <cstdlib>
+#include "gui/OSXHelpers.h"
 #endif
 
 #if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
@@ -34,10 +37,6 @@
 #endif
 
 using namespace deskflow::gui;
-
-#if defined(Q_OS_MACOS)
-bool checkMacAssistiveDevices();
-#endif
 
 const static auto kHeader = QStringLiteral("%1: %2\n").arg(kAppName, kDisplayVersion);
 
@@ -64,9 +63,6 @@ int main(int argc, char *argv[])
 
   QApplication app(argc, argv);
 
-  // Ensure the I18N object is made before strings
-  QTextStream(stdout) << "initial language: " << I18N::currentLanguage() << '\n';
-
   // Add Command Line Options
   auto helpOption = QCommandLineOption({"h", "help"}, "Display Help on the command line");
   auto versionOption = QCommandLineOption({"v", "version"}, "Display version information");
@@ -77,12 +73,41 @@ int main(int argc, char *argv[])
   parser.addOption(helpOption);
   parser.addOption(versionOption);
   parser.addOption(resetOption);
+#ifdef DESKFLOW_QUICK_UI
+  const QCommandLineOption quickOption("quick", "Open the Qt Quick interface (default: Widgets)");
+  parser.addOption(quickOption);
+#ifndef Q_OS_WIN
+  const QCommandLineOption smokeOption(
+      "quick-smoke-test", "Check packaged Quick pages and exit without starting sharing"
+  );
+  parser.addOption(smokeOption);
+#endif
+#endif
   parser.parse(QCoreApplication::arguments());
+  bool quick = false;
+#ifdef DESKFLOW_QUICK_UI
+  quick = parser.isSet(quickOption);
+#endif
 
   if (!parser.errorText().isEmpty()) {
     qCritical().noquote() << parser.errorText() << "\nUse --help for more information.";
     return s_exitArgs;
   }
+
+#if defined(DESKFLOW_QUICK_UI) && !defined(Q_OS_WIN)
+  if (parser.isSet(smokeOption)) {
+    // Packaging checks must never activate a running GUI, open a listener,
+    // request input access or create keys in the user's profile.
+    QTemporaryDir profile;
+    if (!profile.isValid() || !qputenv("XDG_CONFIG_HOME", profile.path().toUtf8()) ||
+        !qputenv("XDG_STATE_HOME", profile.path().toUtf8()))
+      return EXIT_FAILURE;
+    return checkQuickPackage();
+  }
+#endif
+
+  // Construct I18N before creating any application windows.
+  QTextStream(stdout) << "initial language: " << I18N::currentLanguage() << '\n';
 
   if (parser.isSet(helpOption)) {
     QTextStream(stdout) << kHeader << QStringLiteral("  %1\n\n").arg(kAppDescription)
@@ -126,7 +151,8 @@ int main(int argc, char *argv[])
   // Sets the fallback icon path and fallback theme
   updateIconTheme();
 
-  qInstallMessageHandler(deskflow::gui::messages::messageHandler);
+  if (!quick)
+    qInstallMessageHandler(deskflow::gui::messages::messageHandler);
   qInfo("%s v%s", kAppName, kDisplayVersion);
 
 #if defined(Q_OS_MACOS)
@@ -140,7 +166,8 @@ int main(int argc, char *argv[])
     return 1;
   }
 
-  if (!checkMacAssistiveDevices()) {
+  // Quick can display diagnostics and pair before accessibility permission is granted.
+  if (!quick && !checkMacAssistiveDevices()) {
     return 1;
   }
 #endif
@@ -150,31 +177,13 @@ int main(int argc, char *argv[])
     diagnostic::clearSettings(false);
   }
 
+#ifdef DESKFLOW_QUICK_UI
+  if (quick)
+    return runQuickWindow(app, shmId);
+#endif
+
   MainWindow mainWindow;
   mainWindow.open();
 
   return QApplication::exec();
 }
-
-#if defined(Q_OS_MACOS)
-bool checkMacAssistiveDevices()
-{
-  // new in mavericks, applications are trusted individually
-  // with use of the accessibility api. this call will show a
-  // prompt which can show the security/privacy/accessibility
-  // tab, with a list of allowed applications. deskflow should
-  // show up there automatically, but will be unchecked.
-
-  if (AXIsProcessTrusted()) {
-    return true;
-  }
-
-  const void *keys[] = {kAXTrustedCheckOptionPrompt};
-  const void *trueValue[] = {kCFBooleanTrue};
-  CFDictionaryRef options = CFDictionaryCreate(nullptr, keys, trueValue, 1, nullptr, nullptr);
-
-  bool result = AXIsProcessTrustedWithOptions(options);
-  CFRelease(options);
-  return result;
-}
-#endif

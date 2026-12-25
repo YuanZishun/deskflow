@@ -1,0 +1,28 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: (C) 2026 Deskflow Developers
+# SPDX-License-Identifier: MIT
+
+set -euo pipefail
+umask 077
+program=/usr/libexec/deskflow-quick/deskflow
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/deskflow-quick"
+export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/deskflow-quick"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/deskflow-quick"
+export TMPDIR="${XDG_RUNTIME_DIR:-$XDG_CACHE_HOME}/deskflow-quick"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$TMPDIR"
+case "${1:-}" in
+  --quick-smoke-test)
+    export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+    exec "$program" "$@" ;;
+  --help|--version) exec "$program" "$@" ;;
+esac
+# Both packages use the same process identifiers, IPC and LAN service ports.
+if pgrep -u "$(id -u)" -x 'deskflow|deskflow-core' >/dev/null; then
+  echo 'Please exit the running Deskflow instance before opening Deskflow Quick.' >&2
+  exit 1
+fi
+if [[ ${1:-} == --widgets ]]; then
+  shift
+  exec "$program" "$@"
+fi
+exec "$program" --quick "$@"

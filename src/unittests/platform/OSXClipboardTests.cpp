@@ -13,9 +13,10 @@
 
 void OSXClipboardTests::open()
 {
-  OSXClipboard clipboard;
+  OSXClipboard clipboard(kPasteboardUniqueName);
   QVERIFY(clipboard.open(0));
   QVERIFY(clipboard.empty());
+  QVERIFY(!clipboard.has(IClipboard::Format::Text));
   clipboard.close();
 }
 
@@ -23,11 +24,22 @@ void OSXClipboardTests::singleFormat()
 {
   using enum IClipboard::Format;
 
-  OSXClipboard clipboard;
+  OSXClipboard clipboard(kPasteboardUniqueName);
+  QVERIFY(clipboard.open(1));
   QVERIFY(clipboard.empty());
   clipboard.add(Text, m_testString);
   QVERIFY(clipboard.has(Text));
+  OSXClipboard other(kPasteboardUniqueName);
+  QVERIFY(other.open(1));
+  QVERIFY(other.empty());
+  other.add(Text, "isolated");
+  QCOMPARE(other.get(Text), "isolated");
   QCOMPARE(clipboard.get(Text), m_testString);
+  QVERIFY(clipboard.empty());
+  QVERIFY(!clipboard.has(Text));
+  QCOMPARE(other.get(Text), "isolated");
+  other.close();
+  clipboard.close();
 }
 
 void OSXClipboardTests::formatConvert_UTF8()

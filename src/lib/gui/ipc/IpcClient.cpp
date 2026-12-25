@@ -12,7 +12,36 @@
 #include <QLocalSocket>
 #include <QTimer>
 
+#if defined(Q_OS_MACOS) || defined(Q_OS_LINUX)
+#include <sys/socket.h>
+#include <sys/un.h>
+#elif defined(Q_OS_WIN)
+#include <qt_windows.h>
+#endif
+
 namespace deskflow::gui::ipc {
+
+static qint64 peerPid(qintptr descriptor)
+{
+#if defined(Q_OS_MACOS)
+  pid_t pid = 0;
+  socklen_t size = sizeof(pid);
+  if (getsockopt(static_cast<int>(descriptor), SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0)
+    return pid;
+#elif defined(Q_OS_LINUX)
+  struct ucred credentials{};
+  socklen_t size = sizeof(credentials);
+  if (getsockopt(static_cast<int>(descriptor), SOL_SOCKET, SO_PEERCRED, &credentials, &size) == 0)
+    return credentials.pid;
+#elif defined(Q_OS_WIN)
+  ULONG pid = 0;
+  if (GetNamedPipeServerProcessId(reinterpret_cast<HANDLE>(descriptor), &pid))
+    return pid;
+#else
+  Q_UNUSED(descriptor)
+#endif
+  return 0;
+}
 
 IpcClient::IpcClient(QObject *parent, const QString &socketName, const QString &typeName)
     : QObject(parent),
@@ -119,6 +148,8 @@ void IpcClient::handleErrorOccurred()
 
 void IpcClient::handleReadyRead()
 {
+  if (m_state != State::Connected && m_state != State::Connecting)
+    return;
   QByteArray data = m_readBuffer + m_socket->readAll();
   m_readBuffer.clear();
 
@@ -202,6 +233,17 @@ void IpcClient::handleConnectionFailure()
 
 void IpcClient::handleConnectionSuccess()
 {
+  // The connection-attempt retry handler must not fire on an established
+  // connection, in particular after a rejected peer or intentional shutdown.
+  if (m_expectedPid)
+    disconnect(m_socket, &QLocalSocket::errorOccurred, this, &IpcClient::handleConnectionFailure);
+  if (m_expectedPid && peerPid(m_socket->socketDescriptor()) != m_expectedPid) {
+    qWarning("IPC endpoint does not belong to the launched core process");
+    m_state = State::Unconnected;
+    m_socket->abort();
+    Q_EMIT peerRejected();
+    return;
+  }
   const auto versionId = QStringLiteral("%1+%2").arg(kVersion, kVersionGitSha);
   m_socket->write(QStringLiteral("hello=%1\n").arg(versionId).toUtf8());
   qDebug().noquote() << QStringLiteral("%1 ipc client sent hello with version: %2").arg(m_typeName, versionId);
@@ -215,6 +257,7 @@ void IpcClient::sendMessage(const QString &message)
   }
 
   m_socket->write(message.toUtf8() + "\n");
+  m_socket->flush();
   qDebug().noquote() << QStringLiteral("%1 ipc client sent message: %2").arg(m_typeName, message);
 }
 

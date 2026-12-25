@@ -19,7 +19,7 @@
 // OSXClipboard
 //
 
-OSXClipboard::OSXClipboard() : m_time(0), m_pboard(nullptr)
+OSXClipboard::OSXClipboard(CFStringRef name) : m_time(0), m_pboard(nullptr)
 {
   m_converters.push_back(new OSXClipboardHTMLConverter);
   m_converters.push_back(new OSXClipboardBMPConverter);
@@ -27,7 +27,7 @@ OSXClipboard::OSXClipboard() : m_time(0), m_pboard(nullptr)
   m_converters.push_back(new OSXClipboardUTF16Converter);
   m_converters.push_back(new OSXClipboardTextConverter);
 
-  OSStatus createErr = PasteboardCreate(kPasteboardClipboard, &m_pboard);
+  OSStatus createErr = PasteboardCreate(name, &m_pboard);
   if (createErr != noErr) {
     LOG_WARN("failed to create clipboard reference: error %i", createErr);
     LOG_ERR("unable to connect to pasteboard, clipboard sharing disabled", createErr);
@@ -35,15 +35,14 @@ OSXClipboard::OSXClipboard() : m_time(0), m_pboard(nullptr)
     return;
   }
 
-  OSStatus syncErr = PasteboardSynchronize(m_pboard);
-  if (syncErr != noErr) {
-    LOG_WARN("failed to syncronize clipboard: error %i", syncErr);
-  }
+  PasteboardSynchronize(m_pboard);
 }
 
 OSXClipboard::~OSXClipboard()
 {
   clearConverters();
+  if (m_pboard)
+    CFRelease(m_pboard);
 }
 
 bool OSXClipboard::empty()
@@ -137,7 +136,8 @@ bool OSXClipboard::has(Format format) const
     return false;
 
   PasteboardItemID item;
-  PasteboardGetItemIdentifier(m_pboard, (CFIndex)1, &item);
+  if (PasteboardGetItemIdentifier(m_pboard, 1, &item) != noErr)
+    return false;
 
   for (ConverterList::const_iterator index = m_converters.begin(); index != m_converters.end(); ++index) {
     IOSXClipboardConverter *converter = *index;
@@ -165,7 +165,8 @@ std::string OSXClipboard::get(Format format) const
   if (m_pboard == nullptr)
     return result;
 
-  PasteboardGetItemIdentifier(m_pboard, (CFIndex)1, &item);
+  if (PasteboardGetItemIdentifier(m_pboard, 1, &item) != noErr)
+    return result;
 
   // find the converter for the first clipboard format we can handle
   IOSXClipboardConverter *converter = nullptr;
@@ -212,9 +213,6 @@ std::string OSXClipboard::get(Format format) const
 
 void OSXClipboard::clearConverters()
 {
-  if (m_pboard == nullptr)
-    return;
-
   for (ConverterList::iterator index = m_converters.begin(); index != m_converters.end(); ++index) {
     delete *index;
   }

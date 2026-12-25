@@ -11,6 +11,7 @@
 #include "deskflow/KeyState.h"
 
 #include <Carbon/Carbon.h>
+#include <IOKit/hidsystem/IOHIDLib.h>
 
 #include <map>
 #include <vector>
@@ -90,6 +91,11 @@ protected:
   // KeyState overrides
   void getKeyMap(deskflow::KeyMap &keyMap) override;
   void fakeKey(const Keystroke &keystroke) override;
+
+  // Keep the native I/O boundary separate from mapping and event construction.
+  virtual void readKeys(::KeyMap &keys) const;
+  virtual kern_return_t postHIDEvent(uint32_t type, const NXEventData &event, uint32_t flags);
+  virtual void postCGEvent(CGEventRef event);
 
 private:
   class KeyResource;

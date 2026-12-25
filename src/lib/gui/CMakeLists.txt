@@ -124,3 +124,7 @@ target_link_libraries(${target}
     net
     Qt6::Widgets
 )
+
+if(BUILD_QUICK_UI)
+  add_subdirectory(quick)
+endif()

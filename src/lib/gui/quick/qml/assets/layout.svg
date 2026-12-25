@@ -1,0 +1,7 @@
+<!-- SPDX-FileCopyrightText: (C) 2026 Deskflow Developers -->
+<!-- SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.75">
+  <rect x="2.5" y="4" width="11" height="9" rx="1.6"/>
+  <rect x="16.5" y="6" width="5" height="12" rx="1.5"/>
+  <path d="M8 13v5m-3 0h6"/>
+</svg>

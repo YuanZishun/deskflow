@@ -1,0 +1,18 @@
+<!-- SPDX-FileCopyrightText: (C) 2026 Deskflow Developers -->
+<!-- SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100">
+<defs>
+  <linearGradient id="dfscreen1sky" x1="0.65" y1="0" x2="0.4" y2="1">
+<stop offset="0" stop-color="#ffae73"/>
+<stop offset="0.5" stop-color="#ec5a35"/>
+<stop offset="1" stop-color="#8b144f"/>
+</linearGradient>
+</defs>
+  <rect width="160" height="100" fill="url(#dfscreen1sky)"/>
+  <circle cx="141" cy="-7" r="130" fill="none" stroke="#ffb362" stroke-width="15"/>
+<circle cx="142" cy="9" r="120" fill="none" stroke="#ffcf7d" stroke-width="4"/>
+<path d="M151-10Q68 27 50 103H164V-10" fill="#d83443"/>
+<path d="M162 11Q89 35 73 103H162" fill="#981d51"/>
+<path d="M166 38Q95 58 91 102H165" fill="#621845"/>
+<path d="M168 60Q120 68 103 102H164" fill="#3f1544"/>
+</svg>

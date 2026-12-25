@@ -29,6 +29,10 @@ public:
   explicit IpcClient(QObject *parent, const QString &socketName, const QString &typeName);
   void connectToServer();
   void disconnectFromServer();
+  void expectServerPid(qint64 pid)
+  {
+    m_expectedPid = pid;
+  }
 
   bool isConnected() const
   {
@@ -40,6 +44,7 @@ Q_SIGNALS:
   void connectionFailed();
   void serverShutdown();
   void versionMismatch();
+  void peerRejected();
 
 private Q_SLOTS:
   void handleDisconnected();
@@ -62,6 +67,7 @@ private:
   void handleConnectionFailure();
 
   QLocalSocket *m_socket;
+  qint64 m_expectedPid = 0;
   State m_state{State::Unconnected};
   QString m_socketName;
   QByteArray m_readBuffer;

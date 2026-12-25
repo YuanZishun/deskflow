@@ -28,6 +28,7 @@ class Computer : public ComputerConfig
   friend class ComputerSettingsDialog;
   friend class ComputerSetupModel;
   friend class ComputerSetupView;
+  friend class ServerConfig;
 
   friend QDataStream &operator<<(QDataStream &outStream, const Computer &computer)
   {

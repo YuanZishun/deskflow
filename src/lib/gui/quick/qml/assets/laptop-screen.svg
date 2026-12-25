@@ -1,0 +1,54 @@
+<!-- SPDX-FileCopyrightText: (C) 2026 Deskflow Developers -->
+<!-- SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100">
+<defs>
+  <linearGradient id="dfscreen1sky" x1="0.65" y1="0" x2="0.4" y2="1">
+<stop offset="0" stop-color="#abd8ff"/>
+<stop offset="0.5" stop-color="#3c85ff"/>
+<stop offset="1" stop-color="#001c83"/>
+</linearGradient>
+<linearGradient id="dfscreen1back" x1="0.51" y1="0.15" x2="0.6" y2="0.66">
+<stop offset="0" stop-color="#e6faff"/>
+<stop offset="0.5" stop-color="#66d5ff"/>
+<stop offset="1" stop-color="#0451ef"/>
+</linearGradient>
+  <linearGradient id="dfscreen1wave" x1="0" y1="0.32" x2="0.94" y2="0.55">
+<stop offset="0" stop-color="#0024a2"/>
+<stop offset="0.3333333333333333" stop-color="#3c85ff"/>
+<stop offset="0.6666666666666666" stop-color="#0451ef"/>
+<stop offset="1" stop-color="#001c83"/>
+</linearGradient>
+  <linearGradient id="dfscreen1flow" x1="0.32" y1="0.13" x2="0.62" y2="0.97">
+<stop offset="0" stop-color="#6b76ff"/>
+<stop offset="0.25" stop-color="#e6faff"/>
+<stop offset="0.5" stop-color="#66d5ff"/>
+<stop offset="0.75" stop-color="#3c85ff"/>
+<stop offset="1" stop-color="#001c83"/>
+</linearGradient>
+  <linearGradient id="dfscreen1pink" x1="0.3" y1="0.3" x2="0.64" y2="0.86">
+<stop offset="0" stop-color="#66d5ff"/>
+<stop offset="0.3333333333333333" stop-color="#e6cdff"/>
+<stop offset="0.6666666666666666" stop-color="#6b76ff"/>
+<stop offset="1" stop-color="#0451ef"/>
+</linearGradient>
+  <linearGradient id="dfscreen1front" x1="0.7" y1="1" x2="0.45" y2="0.24">
+<stop offset="0" stop-color="#001c83"/>
+<stop offset="0.25" stop-color="#0451ef"/>
+<stop offset="0.5" stop-color="#66d5ff"/>
+<stop offset="0.75" stop-color="#3c85ff"/>
+<stop offset="1" stop-color="#0024a2"/>
+</linearGradient>
+  <linearGradient id="dfscreen1edge" x1="0.6" y1="0.25" x2="0.9" y2="0.68">
+<stop offset="0" stop-color="#e6faff"/>
+<stop offset="0.5" stop-color="#0451ef"/>
+<stop offset="1" stop-color="#001c83"/>
+</linearGradient>
+  </defs>
+  <rect width="160" height="100" fill="url(#dfscreen1sky)"/>
+  <path d="M-3 52Q14 76 50 53T134 -3H163V100H0" fill="url(#dfscreen1back)"/>
+  <path d="M-2 27Q36 91 92 67C129 52 138 25 163 30V107H-2" fill="url(#dfscreen1wave)"/>
+  <path d="M-2 42Q30 95 83 66C113 50 125 12 163 10L163 38Q147 24 127 51Q91 106 52 97Q10 87-2 42" fill="url(#dfscreen1flow)"/>
+  <path d="M-8 67C18 107 64 85 83 65S127 18 165 29C137 27 124 48 103 76Q86 103 43 110H-8" fill="url(#dfscreen1pink)"/>
+  <path d="M-6 88Q36 121 86 72T169 31V110H-6" fill="url(#dfscreen1front)"/>
+  <path d="M30 103C94 103 100 38 166 39C110 43 108 99 77 105Z" fill="url(#dfscreen1edge)"/>
+ </svg>

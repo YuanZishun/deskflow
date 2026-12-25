@@ -19,6 +19,7 @@
 #include "deskflow/DisplayException.h"
 #include "deskflow/ProtocolTypes.h"
 #include "deskflow/ipc/CoreIpc.h"
+#include "deskflow/ipc/ParentControl.h"
 #include "net/SocketException.h"
 #include "net/SocketMultiplexer.h"
 #include "net/TCPSocketFactory.h"
@@ -50,6 +51,17 @@
 #include <fstream>
 
 using namespace deskflow::server;
+using deskflow::core::ipc::ControlMessage;
+
+namespace {
+struct ControlEvent : EventData
+{
+  explicit ControlEvent(const ControlMessage &message) : request(message)
+  {
+  }
+  ControlMessage request;
+};
+} // namespace
 
 //
 // ServerApp
@@ -58,8 +70,19 @@ using namespace deskflow::server;
 ServerApp::ServerApp(IEventQueue *events, const QString &processName) : App(events, processName)
 {
   m_name = Settings::value(Settings::Core::ComputerName).toString().toStdString();
-  // do nothing
+  // Construct on the Qt main thread, before App::run moves the server to its input thread.
+  if (Settings::value(Settings::Core::ProcessMode).value<Settings::ProcessMode>() == Settings::Desktop &&
+      Settings::value(Settings::Security::TlsEnabled).toBool() &&
+      Settings::value(Settings::Security::CheckPeers).toBool()) {
+    m_control = std::make_unique<deskflow::core::ipc::ParentControl>();
+    if (!m_control->listen([this, events](const ControlMessage &message) {
+          events->addEvent(Event(EventTypes::ServerSwitchToComputer, this, new ControlEvent(message)));
+        }))
+      m_control.reset();
+  }
 }
+
+ServerApp::~ServerApp() = default;
 
 void ServerApp::parseArgs()
 {
@@ -172,6 +195,7 @@ void ServerApp::closeServer(Server *server)
   getEvents()->removeHandler(EventTypes::Timer, timer);
   getEvents()->deleteTimer(timer);
   getEvents()->removeHandler(EventTypes::ServerDisconnected, server);
+  getEvents()->removeHandler(EventTypes::ServerComputerSwitched, server);
 
   // done with server
   delete server;
@@ -198,6 +222,9 @@ void ServerApp::stopServer()
 {
   using enum ServerState;
   if (m_serverState == Started) {
+    m_acceptControl = false;
+    if (m_control)
+      ipcSendToClient("controlPipe", "disabled");
     closeServer(m_server);
     closeClientListener(m_listener);
     m_server = nullptr;
@@ -375,6 +402,12 @@ bool ServerApp::startServer()
     m_listener = listener;
     LOG_DEBUG("started server, waiting for clients");
     ipcSendConnectionState(deskflow::core::ConnectionState::Listening);
+    // A newly constructed Server starts with the primary client as the active computer.
+    ipcSendToClient("controlTarget", QString::fromStdString(m_primaryClient->getName()));
+    if (m_control) {
+      m_acceptControl = true;
+      ipcSendToClient("controlPipe", ControlMessage::version);
+    }
     m_serverState = Started;
     return true;
   } catch (SocketAddressInUseException &e) {
@@ -465,8 +498,9 @@ Server *ServerApp::openServer(ServerConfig &config, PrimaryClient *primaryClient
 {
   auto *server = new Server(config, primaryClient, m_serverComputer, getEvents());
   try {
-    getEvents()->addHandler(EventTypes::ServerComputerSwitched, server, [this](const auto &) {
-      handleComputerSwitched();
+    getEvents()->addHandler(EventTypes::ServerComputerSwitched, server, [](const auto &event) {
+      if (const auto *info = dynamic_cast<const Server::SwitchToComputerInfo *>(event.getDataObject()))
+        ipcSendToClient("controlTarget", QString::fromStdString(info->m_computer));
     });
 
   } catch (std::bad_alloc &ba) {
@@ -475,11 +509,6 @@ Server *ServerApp::openServer(ServerConfig &config, PrimaryClient *primaryClient
   }
 
   return server;
-}
-
-void ServerApp::handleComputerSwitched() const
-{
-  // do nothing
 }
 
 std::unique_ptr<ISocketFactory> ServerApp::getSocketFactory() const
@@ -547,6 +576,15 @@ int ServerApp::mainLoop()
     resetServer();
   });
 
+  if (m_control) {
+    getEvents()->addHandler(EventTypes::ServerSwitchToComputer, this, [this](const Event &event) {
+      const auto *data = dynamic_cast<const ControlEvent *>(event.getDataObject());
+      if (!data || !m_acceptControl || !m_server || m_suspended || m_serverState != ServerState::Started ||
+          !m_server->requestControl(data->request))
+        ipcSendToClient("controlFailed");
+    });
+  }
+
   // run event loop.  if startServer() failed we're supposed to retry
   // later.  the timer installed by startServer() will take care of
   // that.
@@ -556,6 +594,8 @@ int ServerApp::mainLoop()
   LOG_DEBUG("stopping server");
   getEvents()->removeHandler(EventTypes::ServerAppForceReconnect, getEvents()->getSystemTarget());
   getEvents()->removeHandler(EventTypes::ServerAppReloadConfig, getEvents()->getSystemTarget());
+  if (m_control)
+    getEvents()->removeHandler(EventTypes::ServerSwitchToComputer, this);
   cleanupServer();
   LOG_INFO("stopped server");
 

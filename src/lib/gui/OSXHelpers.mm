@@ -15,6 +15,7 @@
 #import <UserNotifications/UNUserNotificationCenter.h>
 #import <objc/runtime.h>
 
+#include <QObject>
 #import <QtGlobal>
 
 #pragma clang diagnostic push
@@ -154,4 +155,35 @@ void installQuitHandler(std::function<bool()> shouldQuit)
                                                                 Q_UNUSED(note)
                                                                 s_isSystemShuttingDown = YES;
                                                               }];
+}
+
+bool checkMacAssistiveDevices()
+{
+  // new in mavericks, applications are trusted individually
+  // with use of the accessibility api. this call will show a
+  // prompt which can show the security/privacy/accessibility
+  // tab, with a list of allowed applications. deskflow should
+  // show up there automatically, but will be unchecked.
+
+  if (AXIsProcessTrusted()) {
+    return true;
+  }
+
+  const void *keys[] = {kAXTrustedCheckOptionPrompt};
+  const void *trueValue[] = {kCFBooleanTrue};
+  CFDictionaryRef options = CFDictionaryCreate(nullptr, keys, trueValue, 1, nullptr, nullptr);
+
+  bool result = AXIsProcessTrustedWithOptions(options);
+  CFRelease(options);
+  return result;
+}
+
+QString macInputPermissionStatus()
+{
+  // A passive check only. The GUI, core and a test binary may have different grants.
+  const auto granted = [](bool allowed) { return allowed ? QObject::tr("已授权") : QObject::tr("未授权"); };
+  return QObject::tr("本应用的 macOS 权限 · 辅助功能 %1 · 发送事件 %2 · 监听事件 %3")
+      .arg(
+          granted(AXIsProcessTrusted()), granted(CGPreflightPostEventAccess()), granted(CGPreflightListenEventAccess())
+      );
 }

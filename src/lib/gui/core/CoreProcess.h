@@ -39,6 +39,7 @@ public:
   };
 
   explicit CoreProcess(const ServerConfig &serverConfig);
+  CoreProcess(const ServerConfig &serverConfig, const QString &appPath, const QString &ipcName);
 
   void start(std::optional<ProcessMode> processMode = std::nullopt);
   void stop(std::optional<ProcessMode> processMode = std::nullopt);
@@ -47,6 +48,15 @@ public:
   void applyLogLevel();
   void clearSettings();
   void retryDaemon();
+  void enableDesktopControl()
+  {
+#if defined(Q_OS_MACOS) || defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+    m_controlEnabled = true;
+#endif
+  }
+  bool canControl() const;
+  bool switchControl(const QString &name);
+  bool tryShortcut(const QString &name, const QString &action);
 
   // getters
   Settings::CoreMode mode() const
@@ -88,6 +98,10 @@ Q_SIGNALS:
   void secureSocket(bool enabled);
   void daemonIpcClientConnectionFailed();
   void connectedClientsChanged(const QStringList &clients);
+  void controlTargetChanged(const QString &name);
+  void controlAvailableChanged();
+  void controlFailed();
+  void controlChannelRejected();
   void securityLevelChanged(QString securityLevel);
   void unrecognisedClient(const QString &clientName);
   void connectionRefused(deskflow::core::ConnectionRefusal reason);
@@ -115,6 +129,8 @@ private:
   QString correctedAddress(const QString &address) const;
   void setupDaemonLogTail(const QString &logPath);
   void checkExistingProcess();
+  bool writeControl(const QString &name, const QString &action);
+  void setControlReady(bool ready);
   static QString makeQuotedArgs(const QString &app, const QStringList &args);
   static QString processModeToString(const Settings::ProcessMode mode);
   static QString processStateToString(const CoreProcess::ProcessState state);
@@ -129,11 +145,17 @@ private:
   QString m_secureSocketVersion;
   std::optional<ProcessMode> m_lastProcessMode = std::nullopt;
   QTimer m_retryTimer;
+  bool m_cleaningUp = false;
+  quint64 m_launchId = 0;
+  bool m_controlEnabled = false;
+  bool m_controlReady = false;
+  QStringList m_connectedClients;
   deskflow::gui::ipc::CoreIpcClient *m_coreIpcClient = nullptr;
   deskflow::gui::ipc::DaemonIpcClient *m_daemonIpcClient = nullptr;
   FileTail *m_daemonFileTail = nullptr;
   QProcess *m_process = nullptr;
-  QString m_appPath;
+  const QString m_appPath;
+  const QString m_ipcName;
 };
 
 } // namespace deskflow::gui

@@ -8,6 +8,7 @@
 #include "CoreProcess.h"
 
 #include "common/ExitCodes.h"
+#include "deskflow/ipc/ControlMessage.h"
 #include "gui/ipc/CoreIpcClient.h"
 #include "gui/ipc/DaemonIpcClient.h"
 
@@ -25,9 +26,12 @@
 #include <QFile>
 #include <QMetaEnum>
 #include <QMutexLocker>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 
 namespace deskflow::gui {
+
+using core::ipc::ControlMessage;
 
 const int kRetryDelay = 1000;
 const auto kLineSplitRegex = QRegularExpression("\r|\n|\r\n");
@@ -100,14 +104,18 @@ QString CoreProcess::wrapIpv6(const QString &address)
 //
 
 CoreProcess::CoreProcess(const ServerConfig &serverConfig)
-    : m_serverConfig(serverConfig),
-      m_daemonIpcClient{new ipc::DaemonIpcClient(this)}
+    : CoreProcess(serverConfig, QDir(QCoreApplication::applicationDirPath()).filePath(kCoreBinName), kCoreIpcName)
 {
-  m_appPath = QStringLiteral("%1/%2").arg(QCoreApplication::applicationDirPath(), kCoreBinName);
-  if (!QFile::exists(m_appPath)) {
+  if (!QFile::exists(m_appPath))
     qCritical("core server binary does not exist");
-  }
+}
 
+CoreProcess::CoreProcess(const ServerConfig &serverConfig, const QString &appPath, const QString &ipcName)
+    : m_serverConfig(serverConfig),
+      m_daemonIpcClient{new ipc::DaemonIpcClient(this)},
+      m_appPath(appPath),
+      m_ipcName(ipcName)
+{
   connect(m_daemonIpcClient, &ipc::DaemonIpcClient::connected, this, &CoreProcess::daemonIpcClientConnected);
   connect(
       m_daemonIpcClient, &ipc::DaemonIpcClient::connectionFailed, this, &CoreProcess::daemonIpcClientConnectionFailed
@@ -147,7 +155,7 @@ void CoreProcess::checkExistingProcess()
 {
   qInfo("checking existing core");
 
-  auto *client = new ipc::CoreIpcClient(this);
+  auto *client = new ipc::CoreIpcClient(this, m_ipcName);
   connect(client, &ipc::CoreIpcClient::connected, this, [client] {
     qInfo("existing core has matching version, leaving it running");
     client->deleteLater();
@@ -182,6 +190,12 @@ void CoreProcess::onProcessFinished(int exitCode, QProcess::ExitStatus)
   if (exitCode != s_exitSuccess) {
     setProcessState(Stopped);
     if (exitCode == s_exitDuplicate) {
+      if (m_controlEnabled) {
+        // The other process was not launched by us. Do not send a stop
+        // request to an unverified IPC endpoint, even on version mismatch.
+        Q_EMIT controlChannelRejected();
+        return;
+      }
       checkExistingProcess();
       return;
     }
@@ -288,8 +302,8 @@ void CoreProcess::stopForegroundProcess()
 
     // Fallback: if the core doesn't confirm shutdown via IPC within the
     // timeout, force-terminate it so we never hang in the Stopping state.
-    QTimer::singleShot(kRetryDelay, this, [this] {
-      if (m_processState != ProcessState::Stopping) {
+    QTimer::singleShot(kRetryDelay, this, [this, launch = m_launchId] {
+      if (launch != m_launchId || m_processState != ProcessState::Stopping) {
         return;
       }
 
@@ -392,6 +406,22 @@ void CoreProcess::start(std::optional<ProcessMode> processModeOption)
   const auto processMode = processModeOption.value_or(currentMode);
   const auto coreMode = QVariant::fromValue(m_mode).toString().toLower();
 
+  // A quick restart can leave a delayed IPC connection, queued messages and
+  // a stop timeout from the previous desktop process in the Qt event loop.
+  if (m_process && m_process->state() != QProcess::NotRunning)
+    return;
+  ++m_launchId;
+  if (m_process) {
+    m_process->deleteLater();
+    m_process = nullptr;
+  }
+  if (m_coreIpcClient) {
+    m_coreIpcClient->disconnect(this);
+    m_coreIpcClient->disconnectFromServer();
+    m_coreIpcClient->deleteLater();
+    m_coreIpcClient = nullptr;
+  }
+
   qInfo().noquote() << QString("starting %1 process (%2 mode)").arg(coreMode, processModeToString(processMode));
 
   setProcessState(ProcessState::Starting);
@@ -404,6 +434,11 @@ void CoreProcess::start(std::optional<ProcessMode> processModeOption)
 
   if (processMode == ProcessMode::Desktop) {
     m_process = new QProcess(this);
+    if (m_controlEnabled && m_mode == Settings::Server) {
+      auto env = QProcessEnvironment::systemEnvironment();
+      env.insert(ControlMessage::environment, ControlMessage::version);
+      m_process->setProcessEnvironment(env);
+    }
     connect(m_process, &QProcess::finished, this, &CoreProcess::onProcessFinished, Qt::UniqueConnection);
     connect(
         m_process, &QProcess::readyReadStandardOutput, this, &CoreProcess::onProcessReadyReadStandardOutput,
@@ -446,41 +481,51 @@ void CoreProcess::start(std::optional<ProcessMode> processModeOption)
   // Wired before the start calls so it catches Started from both sync (desktop) and async (service) paths.
   connect(
       this, &CoreProcess::processStateChanged, this,
-      [this](ProcessState state) {
-        if (state != ProcessState::Started) {
+      [this, launch = m_launchId](ProcessState state) {
+        if (launch != m_launchId || state != ProcessState::Started) {
           return;
         }
 
         // Delay briefly to give the core process time to start its IPC server.
-        QTimer::singleShot(kRetryDelay, this, [this] {
-          if (m_processState != ProcessState::Started) {
+        QTimer::singleShot(kRetryDelay, this, [this, launch] {
+          if (launch != m_launchId || m_processState != ProcessState::Started) {
             return;
           }
 
-          if (m_coreIpcClient) {
-            m_coreIpcClient->disconnectFromServer();
-            m_coreIpcClient->deleteLater();
-            m_coreIpcClient = nullptr;
+          m_coreIpcClient = new ipc::CoreIpcClient(this, m_ipcName);
+          if (m_controlEnabled && m_process && m_lastProcessMode == ProcessMode::Desktop) {
+            if (!m_process->processId())
+              return;
+            m_coreIpcClient->expectServerPid(m_process->processId());
+            connect(m_coreIpcClient, &ipc::CoreIpcClient::peerRejected, this, [this] {
+              setControlReady(false);
+              Q_EMIT controlChannelRejected();
+            });
           }
-
-          m_coreIpcClient = new ipc::CoreIpcClient(this);
 
           // queued so a modal dialog opened by a handler can't block readyRead and strand later messages
           connect(
-              m_coreIpcClient, &ipc::CoreIpcClient::commandReceived, this, &CoreProcess::onCoreIpcMessageReceived,
+              m_coreIpcClient, &ipc::CoreIpcClient::commandReceived, this,
+              [this, launch](const QString &command, const QString &args) {
+                if (launch == m_launchId && isStarted())
+                  onCoreIpcMessageReceived(command, args);
+              },
               Qt::QueuedConnection
           );
           connect(m_coreIpcClient, &ipc::CoreIpcClient::connected, this, [] {
             qDebug("connected to core ipc server");
           });
-          connect(m_coreIpcClient, &ipc::CoreIpcClient::connectionFailed, this, [] {
+          connect(m_coreIpcClient, &ipc::CoreIpcClient::connectionFailed, this, [this] {
             qWarning("failed to establish core ipc connection");
+            setControlReady(false);
           });
           connect(m_coreIpcClient, &ipc::CoreIpcClient::serverShutdown, this, [this, client = m_coreIpcClient] {
             qDebug("core ipc server shut down cleanly");
             client->deleteLater();
-            if (m_coreIpcClient == client)
+            if (m_coreIpcClient == client) {
               m_coreIpcClient = nullptr;
+              setControlReady(false);
+            }
           });
 
           m_coreIpcClient->connectToServer();
@@ -513,7 +558,10 @@ void CoreProcess::stop(std::optional<ProcessMode> processModeOption)
     m_coreIpcClient = nullptr;
   }
 
-  if (m_processState == ProcessState::Starting) {
+  if (m_processState == ProcessState::RetryPending) {
+    m_retryTimer.stop();
+    setProcessState(ProcessState::Stopped);
+  } else if (m_processState == ProcessState::Starting) {
     qDebug("core process is starting, cancelling");
     setProcessState(ProcessState::Stopped);
   } else if (m_processState != ProcessState::Stopped) {
@@ -546,6 +594,8 @@ void CoreProcess::restart()
     connect(
         m_process, &QProcess::finished, this,
         [this](int, QProcess::ExitStatus) {
+          if (m_cleaningUp)
+            return;
           qInfo("desktop core exited, restarting");
           start();
         },
@@ -575,10 +625,20 @@ void CoreProcess::cleanup()
 {
   qInfo("cleaning up core process");
 
-  const auto isDesktop = Settings::value(Settings::Core::ProcessMode).value<ProcessMode>() == ProcessMode::Desktop;
-  const auto isRunning = m_processState == ProcessState::Started;
-  if (isDesktop && isRunning) {
-    stop();
+  if (m_lastProcessMode != ProcessMode::Desktop)
+    return;
+  m_cleaningUp = true;
+  if (m_processState == ProcessState::Started || m_processState == ProcessState::RetryPending)
+    stop(ProcessMode::Desktop);
+
+  // aboutToQuit may be the last event delivered. Do not rely on the asynchronous
+  // stop timer or on a QProcess destructor killing the keyboard/mouse service.
+  if (m_process && m_process->state() != QProcess::NotRunning && !m_process->waitForFinished(kRetryDelay)) {
+    m_process->terminate();
+    if (!m_process->waitForFinished(kRetryDelay)) {
+      m_process->kill();
+      m_process->waitForFinished(kRetryDelay);
+    }
   }
 }
 
@@ -607,7 +667,51 @@ void CoreProcess::setConnectionState(ConnectionState state)
   }
 
   m_connectionState = state;
+  if (state != ConnectionState::Connected)
+    m_connectedClients.clear();
   Q_EMIT connectionStateChanged(state);
+  if (m_controlReady)
+    Q_EMIT controlAvailableChanged();
+}
+
+void CoreProcess::setControlReady(bool ready)
+{
+  if (m_controlReady == ready)
+    return;
+  m_controlReady = ready;
+  Q_EMIT controlAvailableChanged();
+}
+
+bool CoreProcess::canControl() const
+{
+  return m_controlEnabled && m_controlReady && m_mode == Settings::Server && isStarted() && !m_cleaningUp &&
+         m_lastProcessMode == ProcessMode::Desktop && m_process && m_process->state() == QProcess::Running &&
+         m_coreIpcClient && m_coreIpcClient->isConnected() && m_connectionState == ConnectionState::Connected &&
+         !m_connectedClients.isEmpty();
+}
+
+bool CoreProcess::switchControl(const QString &name)
+{
+  return writeControl(name, "focus");
+}
+
+bool CoreProcess::tryShortcut(const QString &name, const QString &action)
+{
+  if (action == "focus" || m_serverConfig.useExternalConfig())
+    return false;
+  return writeControl(name, action);
+}
+
+bool CoreProcess::writeControl(const QString &name, const QString &action)
+{
+  const ControlMessage message{action, name};
+  if (!canControl() || !message.valid() || m_process->bytesToWrite() > 4096)
+    return false;
+  const bool local = m_serverConfig.getServerName() == name;
+  if (local ? (action != "focus" && action != "switch") : !m_connectedClients.contains(name))
+    return false;
+  const auto line = message.line();
+  return m_process->write(line) == line.size();
 }
 
 void CoreProcess::setProcessState(ProcessState state)
@@ -621,6 +725,8 @@ void CoreProcess::setProcessState(ProcessState state)
       qPrintable(processStateToString(m_processState)), qPrintable(processStateToString(state))
   );
   m_processState = state;
+  if (state != ProcessState::Started)
+    setControlReady(false);
   Q_EMIT processStateChanged(state);
 }
 
@@ -637,7 +743,17 @@ void CoreProcess::onCoreIpcMessageReceived(const QString &command, const QString
     setConnectionState(state);
   } else if (command == "connectedClients") {
     const auto clients = args.isEmpty() ? QStringList() : args.split(",");
+    const bool available = canControl();
+    m_connectedClients = clients;
     Q_EMIT connectedClientsChanged(clients);
+    if (available != canControl())
+      Q_EMIT controlAvailableChanged();
+  } else if (command == "controlPipe" && m_mode == Settings::Server && isStarted()) {
+    setControlReady(args == ControlMessage::version);
+  } else if (command == "controlFailed" && canControl()) {
+    Q_EMIT controlFailed();
+  } else if (command == "controlTarget" && m_mode == Settings::Server && isStarted()) {
+    Q_EMIT controlTargetChanged(args);
   } else if (command == "secureSocket") {
     Q_EMIT secureSocket(true);
     if (args != m_secureSocketVersion) {

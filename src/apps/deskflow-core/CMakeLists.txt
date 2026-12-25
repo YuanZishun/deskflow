@@ -52,6 +52,11 @@ if(BUILD_OSX_BUNDLE)
     RUNTIME_OUTPUT_DIRECTORY $<TARGET_BUNDLE_CONTENT_DIR:${CMAKE_PROJECT_PROPER_NAME}>/MacOS
     XCODE_ATTRIBUTE_ENABLE_HARDENED_RUNTIME YES
   )
+  # The development bundle doesn't contain deployed frameworks until install.
+  # Let the build tree locate the same SDK as the GUI.
+  if(BUILD_QUICK_UI)
+    set_target_properties(${target} PROPERTIES BUILD_WITH_INSTALL_RPATH FALSE)
+  endif()
   if (APPLE_CODESIGN_DEV)
     configure_mac_codesign(${target})
   endif()
