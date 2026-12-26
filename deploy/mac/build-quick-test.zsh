@@ -2,11 +2,12 @@
 # SPDX-FileCopyrightText: (C) 2026 Deskflow Developers
 # SPDX-License-Identifier: MIT
 #
-# Apple Silicon QA build. Use an arm64 macOS 15+ host with Xcode / CLT,
+# Apple Silicon DMG build. Use an arm64 macOS 15+ host with Xcode / CLT,
 # CMake 3.24+ (tested 3.31), Ninja, OpenSSL 3 static libraries and a Qt
 # desktop SDK (tested 6.10.3, qtbase, qtdeclarative, qtshadertools, qtsvg,
 # qttools and qttranslations). QT_ROOT_DIR must contain bin/macdeployqt.
 #
+# python3 -m pip install --require-hashes -r deploy/mac/requirements-dmg.txt
 # QT_ROOT_DIR="$HOME/Qt/6.10.3/macos" OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
 #   zsh deploy/mac/build-quick-test.zsh dist
 #
@@ -27,9 +28,10 @@ qt="${qt:A}"
 ssl="${OPENSSL_ROOT_DIR:-/opt/homebrew/opt/openssl@3}"
 out="${1:-$root/dist}"
 out="${out:A}"
-for tool in cmake ctest ninja; do
+for tool in cmake ctest ninja swift hdiutil python3; do
   command -v "$tool" >/dev/null || fail "Missing $tool in PATH."
 done
+python3 -B -m dmgbuild --version || fail "Install deploy/mac/requirements-dmg.txt in your Python 3.11+ build environment."
 for tool in lrelease qmllint macdeployqt; do
   [[ -x "$qt/bin/$tool" ]] || fail "Missing $qt/bin/$tool."
 done
@@ -44,15 +46,16 @@ build="${build:A}"
 mkdir -p "$build" "$out"
 run="$(mktemp -d "$build/qa.XXXXXXXX")"
 base=DeskLink-macOS-arm64
-if [[ -e "$out/$base.zip" || -e "$out/$base.zip.sha256" || -e "$out/tests.log" ]]; then
+if [[ -e "$out/$base.dmg" || -e "$out/$base.dmg.sha256" || -e "$out/tests.log" ]]; then
   out="$(mktemp -d "$out/run.XXXXXXXX")"
 fi
 print -- "Build: $build"
 print -- "Output: $out"
 
 export PATH="$qt/bin:$PATH"
+export CFFIXED_USER_HOME="$run/home"
 export XDG_CONFIG_HOME="$run/config" XDG_STATE_HOME="$run/state" XDG_CACHE_HOME="$run/cache"
-mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
+mkdir -p "$CFFIXED_USER_HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
 unset DESKFLOW_TEST_NATIVE_KEYS DESKFLOW_TEST_IMAGES QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
 unset QML_IMPORT_PATH QML2_IMPORT_PATH DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH
@@ -106,11 +109,11 @@ export TMPDIR="$run/"
 # Deskflow is the CMake target and internal executable. Only the shipped
 # application directory is renamed, after macdeployqt has finished signing.
 DESKFLOW_QUICK_SMOKE_TEST=1 /bin/zsh "$root/deploy/mac/package-quick-test.zsh" \
-  "$run/install/Deskflow.app" "$out/$base.zip"
+  "$run/install/Deskflow.app" "$out/$base.dmg"
 (
   cd "$out"
-  /usr/bin/shasum -a 256 "$base.zip" > "$base.zip.sha256"
-  /usr/bin/shasum -a 256 -c "$base.zip.sha256"
+  /usr/bin/shasum -a 256 "$base.dmg" > "$base.dmg.sha256"
+  /usr/bin/shasum -a 256 -c "$base.dmg.sha256"
 )
 python3 -B "$root/deploy/quick/release.py" "$out" --platform macos --check
-print -- "Verified QA package: $out/$base.zip"
+print -- "Verified DeskLink installer: $out/$base.dmg"

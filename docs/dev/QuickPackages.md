@@ -1,40 +1,41 @@
-# DeskLink 1.27.0 安装指南
+# DeskLink 1.27.1 安装指南
 
 DeskLink 是基于 Deskflow 的第三方换壳版（非官方），默认使用 Qt Quick 界面，保留经典界面回退入口。
 
-**[下载最新正式版](https://github.com/YuanZishun/deskflow/releases/latest)** · [固定下载 1.27.0](https://github.com/YuanZishun/deskflow/releases/tag/desklink-v1.27.0)
+**[下载最新正式版](https://github.com/YuanZishun/deskflow/releases/latest)** · [固定下载 1.27.1](https://github.com/YuanZishun/deskflow/releases/tag/desklink-v1.27.1)
 
-在两台电脑上分别选择与系统和处理器匹配的安装包。首次使用建议两端都安装同一版本。下表对应标签 `desklink-v1.27.0`。
+在两台电脑上分别选择与系统和处理器匹配的安装包。首次使用建议两端都安装同一版本。下表对应标签 `desklink-v1.27.1`。
 
 | 系统 | 处理器 | Releases → Assets 中的安装包 |
 | --- | --- | --- |
-| macOS 15 或更高版本 | Apple Silicon | `DeskLink-1.27.0-macOS-arm64.zip` |
-| Fedora 44 | Intel / AMD，x86_64 | `DeskLink-1.27.0-fc44-x86_64.rpm` |
-| Fedora 45 | Intel / AMD，x86_64 | `DeskLink-1.27.0-fc45-x86_64.rpm` |
-| Fedora 45 | ARM64，aarch64 | `DeskLink-1.27.0-fc45-aarch64.rpm` |
+| macOS 15 或更高版本 | Apple Silicon | `DeskLink-1.27.1-macOS-arm64.dmg` |
+| Fedora 44 / 45 | Intel / AMD，x86_64 | `DeskLink-1.27.1-Linux-x86_64.rpm` |
+| Fedora 44 / 45 | ARM64，aarch64 | `DeskLink-1.27.1-Linux-aarch64.rpm` |
+
+**Fedora 44 和 45 共用同一架构的 RPM。** 文件名中的 Linux 仅标识包类型，本版支持范围为表中的 Fedora 版本与架构。
 
 GitHub 另行生成 **Source code (zip)** 和 **Source code (tar.gz)** 两份源码归档。直接安装时请选上表中的文件。每个安装包都带界面和键鼠核心。GitHub 在附件旁提供 SHA-256 摘要，发布页不另附校验文件。安装前将本地计算结果与对应附件的 `sha256:` 后 64 位字符逐一比对，不一致时停止安装。
 
 ## macOS
 
-1. 在苹果菜单的「关于本机」确认芯片与系统版本。退出正在运行的 Deskflow 或 DeskLink，下载表中的 ZIP。在终端进入下载目录，执行 `shasum -a 256 DeskLink-1.27.0-macOS-arm64.zip`，核对摘要。
-2. 将 ZIP 解压到内置磁盘，双击 **DeskLink/DeskLink.app**。安装包使用本机临时签名，未经 Apple 公证。若系统安全策略拦截，请保留提示并停止安装，无需关闭系统保护。
+1. 在苹果菜单的「关于本机」确认芯片与系统版本。退出正在运行的 Deskflow 或 DeskLink，下载表中的 DMG。在终端进入下载目录，执行 `shasum -a 256 DeskLink-1.27.1-macOS-arm64.dmg`，核对摘要。
+2. 双击 DMG，将 **DeskLink.app** 拖入 **Applications（应用程序）**。等复制完成后在访达中推出磁盘映像，再从「应用程序」打开 DeskLink。不要从挂载的镜像直接启动。安装包使用本机临时签名，未经 Apple 公证。若系统安全策略拦截，请保留提示并停止安装，无需关闭系统保护。
 3. 在「连接诊断」点击「检查辅助功能授权」，按提示到系统设置的「隐私与安全性」为当前 DeskLink 授权。系统请求本地网络或输入监控权限时，确认应用来源和用途后再授权。按系统提示重新打开应用，回到「连接诊断」点击「重新检测」。
-4. 首次安装默认使用 `~/Library/Application Support/Deskflow Quick`。从旧测试包升级时，请保留原 `Deskflow-Quick` 或 `DeskLink` 文件夹中与应用同级的 `TestProfile`。两台电脑各自生成证书，切勿相互复制配置或私钥。
+4. 安装到「应用程序」后，默认配置目录为 `~/Library/Application Support/Deskflow Quick`。早期测试包旁的 `TestProfile` 请在本机保留备份。若新安装没有旧配对记录，请重新配对。两台电脑各自生成证书，切勿相互复制配置或私钥。
 
-同包的经典界面与新版共用配置，与日用 Deskflow 配置隔离。如需使用经典界面，先退出应用，再从包含 `DeskLink.app` 的目录执行 `./DeskLink.app/Contents/MacOS/Deskflow --widgets`。内部可执行文件名仍为 `Deskflow`，原有 `--quick` 参数继续可用。
+同包的经典界面与新版共用配置，与日用 Deskflow 配置隔离。如需使用经典界面，先退出应用，再执行 `/Applications/DeskLink.app/Contents/MacOS/Deskflow --widgets`。内部可执行文件名仍为 `Deskflow`，原有 `--quick` 参数继续可用。
 
 ## Fedora
 
-1. 在终端分别执行 `rpm -E %fedora` 和 `uname -m`，按上表下载对应的一个 RPM。系统版本和架构都要匹配。退出正在运行的 Deskflow 或 DeskLink。
+1. 在终端分别执行 `rpm -E %fedora` 和 `uname -m`，确认系统为 Fedora 44 或 45，再按处理器架构下载一个 RPM。退出正在运行的 Deskflow 或 DeskLink。
 2. 进入下载目录，执行以下命令并核对 GitHub 上的 SHA-256。请在同一终端继续后面的步骤。
 
    ```bash
-   pkg="./DeskLink-1.27.0-fc$(rpm -E %fedora)-$(uname -m).rpm"
+   pkg="./DeskLink-1.27.1-Linux-$(uname -m).rpm"
    sha256sum "$pkg"
    ```
 
-3. 首次安装执行 `sudo dnf install "$pkg"`，升级执行 `sudo dnf upgrade "$pkg"`。确认 dnf 提示的目标包和依赖。首次安装需要能访问 Fedora 软件源。这些 RPM 未使用 Fedora 发行版签名。
+3. 首次安装执行 `sudo dnf install "$pkg"`，升级执行 `sudo dnf upgrade "$pkg"`。确认 dnf 提示的目标包和依赖。Fedora 45 上显示 `fc44` 构建标记是正常的。首次安装需要能访问 Fedora 软件源。这些 RPM 未使用 Fedora 发行版签名。
 4. 在图形桌面的应用菜单打开 **DeskLink**，或以普通用户运行 `deskflow-quick`。Wayland 会话中，按系统门户提示授权输入捕获或远程桌面。若没有出现授权窗口，请先确认桌面环境支持相应的门户。
 5. 若要回退到经典界面，先退出应用，再运行 `deskflow-quick --widgets`。内部 RPM 包名和启动命令保留 `deskflow-quick`，可用 `rpm -q deskflow-quick` 确认安装版本。卸载命令为 `sudo dnf remove deskflow-quick`。两个入口的配置、状态与缓存共用各自 XDG 目录下的 `deskflow-quick` 子目录。
 
@@ -49,23 +50,36 @@ GitHub 另行生成 **Source code (zip)** 和 **Source code (tar.gz)** 两份源
 
 ## 本地构建
 
-使用对应版本的干净源码目录。Fedora 44 或 45 本机先执行 `sudo bash deploy/linux/build-quick-rpm.sh deps`，再以普通用户执行 `bash deploy/linux/build-quick-rpm.sh all`。也可在安装 Docker 或 Podman 的构建机运行 `bash deploy/linux/build-quick-rpm.sh container 45 x86_64`，按上表替换系统版本及架构。容器构建只复制 Git 跟踪的输入，并在同版本干净容器内安装和检查 RPM。可用 `DESKFLOW_MBEDTLS_ARCHIVE` 指定由构建脚本校验摘要的官方源码包。
-
-Apple Silicon Mac 需要 Xcode 或命令行工具、Qt 6.10.3 桌面 SDK、Qt Shader Tools、OpenSSL 3 静态库、Ninja 和 CMake 3.31。在仓库根目录执行以下命令。按实际安装位置调整 Qt 路径。
+使用对应标签的干净源码目录。Fedora 发布构建需要 Docker 或 Podman。每个架构仅在 Fedora 44 中编译一次。以下示例构建 x86_64，ARM64 对应 `ARCH=aarch64`。
 
 ```bash
+export DESKLINK_RELEASE_VERSION=1.27.1
+ARCH=x86_64
+bash deploy/linux/build-quick-rpm.sh container 44 "$ARCH"
+```
+
+对同一架构的同一份 RPM，分别在 Fedora 44 和 45 的干净容器中用 dnf 安装并离屏启动验证。内部产物路径是 `dist/fedora-44-$ARCH/deskflow-quick-*.fc44.$ARCH.rpm`。发布器按上表重命名，保留 RPM 内部的 `deskflow-quick` 包名和 `fc44` 构建标记。可用 `DESKFLOW_MBEDTLS_ARCHIVE` 指定由构建脚本校验摘要的官方源码包。
+
+Apple Silicon Mac 需要 Python 3.11 或更高版本、Xcode 或命令行工具、Qt 6.10.3 桌面 SDK、Qt Shader Tools、OpenSSL 3 静态库、Ninja 和 CMake 3.31。在仓库根目录执行以下命令。按实际安装位置调整 Qt 路径。
+
+```bash
+tools="$(mktemp -d /private/tmp/desklink-dmg-tools.XXXXXXXX)"
+python3 -m venv "$tools"
+source "$tools/bin/activate"
+python3 -m pip install --require-hashes -r deploy/mac/requirements-dmg.txt
+export DESKLINK_RELEASE_VERSION=1.27.1
 QT_ROOT_DIR="$HOME/Qt/6.10.3/macos" OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
   zsh deploy/mac/build-quick-test.zsh dist
 ```
 
-脚本在内置盘独立构建，执行离屏回归、打包、重新解压、签名和 QML 启动检查。默认不向桌面注入按键。安装包冒烟测试无法覆盖真实网络、系统授权和跨机键鼠输入。
+脚本在内置盘独立构建，输出 `dist/DeskLink-macOS-arm64.dmg`，执行离屏回归、签名和 QML 启动检查。默认不向桌面注入按键。安装包冒烟测试无法覆盖真实网络、系统授权和跨机键鼠输入。
 
 ## 正式版发布维护
 
-日常提交只运行 CI，不发布安装包。旧版 [quick-preview](https://github.com/YuanZishun/deskflow/releases/tag/quick-preview) 已冻结并保留，供历史版本追溯。正式版入口是 [Releases/latest](https://github.com/YuanZishun/deskflow/releases/latest)。
+日常提交只运行 CI，不发布安装包。正式版入口为 [Releases/latest](https://github.com/YuanZishun/deskflow/releases/latest)。[1.27.0](https://github.com/YuanZishun/deskflow/releases/tag/desklink-v1.27.0) 保留原有 ZIP 和分系统版本的 RPM，早期 [quick-preview](https://github.com/YuanZishun/deskflow/releases/tag/quick-preview) 已冻结保留。
 
-1. 确认待发布提交、CI 结果和版本号。构建使用 `DESKLINK_RELEASE_VERSION=X.Y.Z`，标签使用 `desklink-vX.Y.Z`。例如 1.27.0 对应 `DESKLINK_RELEASE_VERSION=1.27.0` 与 `desklink-v1.27.0`。
-2. 由有发布权限的维护者核对并创建指向该提交的标签。经批准后仅推送本次标签，例如 `git push origin refs/tags/desklink-v1.27.0`。不要批量推送、移动或覆盖已发布的标签。
-3. 核对正式版的四个安装包都来自同一标签，版本与架构符合上表，签名、安装及冒烟检查通过。仅上传四个安装包，GitHub 自动提供两份源码归档和安装包摘要。
-4. **macOS runner 不可用时**，先确认 Fedora 已为该标签创建发布草稿，三个 RPM 均已上传并通过验证。在 Apple Silicon Mac 上从同一标签的干净检出设置对应版本变量，使用上面的 macOS 脚本输出到新目录。仅采用脚本验证过的原始 ZIP，确认解压后能直接打开 `DeskLink.app`，不含 `TestProfile`、配置、私钥、信任库或本机缓存。不要重新压缩已运行过的目录。
-5. 将补建的 ZIP 按正式文件名上传至该标签已有的草稿，核对 GitHub 的 SHA-256 与本地结果一致。确认四个安装包齐全，再将草稿发布为正式版，确保未勾选预发布，并检查 `Releases/latest` 指向该版本。
+1. 核对发布提交与 CI 结果。构建使用 `DESKLINK_RELEASE_VERSION=X.Y.Z`，标签使用 `desklink-vX.Y.Z`。本版对应 `DESKLINK_RELEASE_VERSION=1.27.1` 和 `desklink-v1.27.1`。
+2. 由有发布权限的维护者创建指向目标提交的标签。经批准后只推送本次标签，例如 `git push origin refs/tags/desklink-v1.27.1`。不要批量推送、移动或覆盖已发布的标签。
+3. 核对三份安装包都来自同一标签。每份 RPM 均需通过 Fedora 44 和 45 的安装与离屏启动验证。macOS 需检查 DMG、应用签名和启动。仅上传上表中的三个安装包，GitHub 自动提供两份源码归档和安装包摘要。
+4. **macOS runner 不可用时**，确认 Fedora 已为同一标签创建发布草稿，两份 RPM 已上传且通过验证。在 Apple Silicon Mac 上从该标签的干净检出设置发布版本变量，运行上面的 macOS 构建脚本。检查生成的 DMG，确认其中的应用不含 `TestProfile`、配置、私钥、信任库或本机缓存。将应用复制到内置盘，推出镜像后验证启动。
+5. 将验证过的原始 DMG 按表中正式文件名上传到已有草稿，核对 GitHub 的 SHA-256 与本地结果一致。确认三个安装包齐全，再将草稿发布为正式版，确保未勾选预发布，并检查 `Releases/latest` 指向该版本。

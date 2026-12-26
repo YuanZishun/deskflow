@@ -1,25 +1,24 @@
-# DeskLink 1.27.0 双机验收
+# DeskLink 1.27.1 双机验收
 
 DeskLink 是 Deskflow 的非官方换壳版。先验证 **A 的键鼠能控制 B，且能回到 A**。以下以 A 为 Mac、B 为 Fedora 电脑说明。两台都是 Mac 时，同样由 A 共享键鼠、B 主动连接。两台电脑都放在手边，保留各自的键鼠。遇到异常时，在本机选择「断开连接」「停止」或直接退出。
 
 ## 下载同一正式版本
 
-从 [Releases/latest](https://github.com/YuanZishun/deskflow/releases/latest) 下载最新正式版。复验本版时，两端都使用 [desklink-v1.27.0](https://github.com/YuanZishun/deskflow/releases/tag/desklink-v1.27.0) 标签下对应的安装包。
+从 [Releases/latest](https://github.com/YuanZishun/deskflow/releases/latest) 下载最新正式版。复验本版时，两端都使用 [desklink-v1.27.1](https://github.com/YuanZishun/deskflow/releases/tag/desklink-v1.27.1) 标签下对应的安装包。
 
 | 系统与架构 | 下载文件 |
 | --- | --- |
-| macOS 15+，Apple Silicon | `DeskLink-1.27.0-macOS-arm64.zip` |
-| Fedora 44，x86_64 | `DeskLink-1.27.0-fc44-x86_64.rpm` |
-| Fedora 45，x86_64 | `DeskLink-1.27.0-fc45-x86_64.rpm` |
-| Fedora 45，aarch64 | `DeskLink-1.27.0-fc45-aarch64.rpm` |
+| macOS 15+，Apple Silicon | `DeskLink-1.27.1-macOS-arm64.dmg` |
+| Fedora 44 / 45，x86_64 | `DeskLink-1.27.1-Linux-x86_64.rpm` |
+| Fedora 44 / 45，aarch64 | `DeskLink-1.27.1-Linux-aarch64.rpm` |
 
 GitHub 自动附带的两份 **Source code** 是源码归档。安装包的 SHA-256 可直接在 GitHub 附件旁查看，无需单独下载校验文件。安装前在下载目录用 Mac 的 `shasum -a 256 文件名` 或 Fedora 的 `sha256sum 文件名` 计算摘要，确认与对应附件一致。详细命令见[安装指南](QuickPackages.md)。
 
 ## 准备两台电脑
 
 - 退出同机的其他 Deskflow 或 DeskLink 实例。两端各自从下载的安装包开始，不要复制已运行过的应用目录或信任记录。
-- **Mac** 需要 macOS 15+ 和 Apple Silicon。在内置盘解压后双击 **DeskLink/DeskLink.app**。应用使用本地临时签名，未公证。若被系统安全策略拦截，保留提示并停止安装，无需关闭保护。首次安装继续使用 `~/Library/Application Support/Deskflow Quick`。升级时保留原 `Deskflow-Quick` 或 `DeskLink` 文件夹中与应用同级的 `TestProfile`。两机各自生成证书，请勿互相复制配置。
-- **Fedora** 使用 `rpm -E %fedora` 和 `uname -m` 核对系统与架构。在下载目录校验后执行 `sudo dnf install "./DeskLink-1.27.0-fc$(rpm -E %fedora)-$(uname -m).rpm"`。从应用菜单打开 **DeskLink**，内部包名和命令仍为 `deskflow-quick`。用普通用户进入图形会话，在 Wayland 下按系统门户提示授权远程桌面或输入捕获。
+- **Mac** 需要 macOS 15+ 和 Apple Silicon。打开 DMG，将 **DeskLink.app** 拖入 **Applications（应用程序）**，复制完成后推出镜像，从「应用程序」打开 DeskLink。应用使用临时签名，未经 Apple 公证。若系统安全策略拦截，保留提示并停止安装，无需关闭保护。默认配置目录为 `~/Library/Application Support/Deskflow Quick`。保留旧版 `TestProfile` 的本机备份，缺少配对记录时重新配对。
+- **Fedora** 用 `rpm -E %fedora` 确认系统为 44 或 45，用 `uname -m` 选择架构。两版共用同架构的同一份 RPM。在下载目录校验后执行 `sudo dnf install "./DeskLink-1.27.1-Linux-$(uname -m).rpm"`。内部包名和命令仍为 `deskflow-quick`，Fedora 45 上显示 `fc44` 构建标记是正常的。从应用菜单以普通用户打开 **DeskLink**，Wayland 下按提示授权远程桌面或输入捕获。
 - **确认 Mac 权限**。打开「连接诊断」，点击「检查辅助功能授权」，在系统设置的「隐私与安全性」中确认当前应用的权限。按系统提示允许本地网络和所需的输入监控权限，返回后点「重新检测」。系统要求重启应用时，退出后重新双击打开。升级后可能需要重新授权。
 - 两台电脑接入同一可信局域网。在「偏好设置」检查设备名称不同，开启「允许被发现」，先关闭两端的共享剪贴板。
 - 两端分别开一个空白文档。B 可再打开一个多页文档，用于测试定向翻页。只使用无敏感信息的样本。

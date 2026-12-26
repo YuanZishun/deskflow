@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: (C) 2026 Deskflow Developers
 # SPDX-License-Identifier: MIT
-"""Stage tested installers on an existing DeskLink version tag. Publish once all four are ready."""
+"""Stage tested installers on an existing DeskLink version tag. Publish once all three are ready."""
 
 import argparse
 import hashlib
-from io import BytesIO
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
+import struct
 import sys
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from zipfile import BadZipFile, ZipFile
 
 REPO = "YuanZishun/deskflow"
 WEB = f"https://github.com/{REPO}"
@@ -23,12 +21,11 @@ VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 TAG = re.compile(rf"desklink-v({VERSION})")
 SHA = re.compile("[a-f0-9]{40}")
 DIGEST = re.compile("sha256:[a-f0-9]{64}")
-RPM = re.compile(rf"deskflow-quick-({VERSION})\.0-[1-9][0-9]*(?:\.[1-9][0-9]*)?\.(fc44|fc45)\.(x86_64|aarch64)\.rpm")
+RPM = re.compile(rf"deskflow-quick-({VERSION})\.0-[1-9][0-9]*\.[1-9][0-9]*\.fc44\.(x86_64|aarch64)\.rpm")
 PLATFORMS = {
     "macOS-arm64": "macOS 15 及以上 · Apple Silicon",
-    "fc44-x86_64": "Fedora 44 · Intel / AMD",
-    "fc45-x86_64": "Fedora 45 · Intel / AMD",
-    "fc45-aarch64": "Fedora 45 · ARM64",
+    "Linux-x86_64": "Linux · Intel / AMD（x86_64）",
+    "Linux-aarch64": "Linux · ARM64（aarch64）",
 }
 
 
@@ -38,7 +35,7 @@ def require(ok, message):
 
 
 def filename(version, platform):
-    ext = "zip" if platform == "macOS-arm64" else "rpm"
+    ext = "dmg" if platform == "macOS-arm64" else "rpm"
     return f"DeskLink-{version}-{platform}.{ext}"
 
 
@@ -58,26 +55,25 @@ def body(version, sha):
         "",
         "请先退出同机运行的 Deskflow 或 DeskLink。可将本地 SHA-256 与 GitHub 附件显示的摘要比对。",
         "",
-        "- **macOS** · 在内置磁盘解压，将 DeskLink.app 拖入“应用程序”。应用仅有本地临时签名，未经 Apple 公证。"
+        "- **macOS** · 打开 DMG，将 DeskLink.app 拖入“应用程序”文件夹后再启动。应用使用临时签名（ad hoc），未经 Apple 公证。"
         "请按需在“隐私与安全性”中允许本地网络、辅助功能和输入监控。",
-        "- **Fedora** · 用 `rpm -E %fedora` 和 `uname -m` 确认版本与架构。RPM 未使用发行密钥签名。"
+        "- **Linux** · 两个架构的 RPM 均已分别在 Fedora 44 和 45 的独立干净容器中通过安装验证。其他 Linux 发行版不保证兼容。"
+        "用 `uname -m` 确认架构。RPM 未使用发行密钥签名。"
         "核对来源和摘要后运行 `sudo dnf install ./下载的文件名.rpm`，从应用菜单打开 DeskLink。"
         "使用 Wayland 时，请按系统提示授权输入捕获与远程桌面。",
     ]
     return "\n".join(lines)
 
 
-def check_zip(data, version):
-    prefix = "DeskLink/DeskLink.app/Contents/"
-    with ZipFile(BytesIO(data)) as archive:
-        programs = sorted(item.filename for item in archive.infolist()
-                          if item.filename.startswith(prefix + "MacOS/") and not item.is_dir())
-        require(programs == [prefix + "MacOS/Deskflow", prefix + "MacOS/deskflow-core"],
-                "Unexpected executable set in macOS ZIP")
-        info = plistlib.loads(archive.read(prefix + "Info.plist"))
-        require(info["CFBundleIdentifier"] == "org.deskflow.quick", "Unexpected macOS bundle")
-        if version:
-            require(info["CFBundleShortVersionString"] in (version, version + ".0"), "macOS version mismatch")
+def check_dmg(data):
+    # hdiutil verifies the mounted app, signature and version on the macOS runner.
+    # The Linux publication job only checks the UDIF footer and its file ranges.
+    end = len(data) - 512
+    require(end > 0 and not data.startswith(b"PK"), "Expected a DMG, not a ZIP or truncated file")
+    require(struct.unpack_from(">4sII", data, end) == (b"koly", 4, 512), "Invalid UDIF trailer")
+    for field in (24, 216):  # data fork and XML property list
+        offset, length = struct.unpack_from(">QQ", data, end + field)
+        require(length > 0 and offset + length <= end, "Invalid UDIF file range")
 
 
 def artifacts(folder, platform, version=None):
@@ -89,22 +85,21 @@ def artifacts(folder, platform, version=None):
         if path.is_symlink() or not path.is_file():
             continue
         if mac:
-            if path.name != "DeskLink-macOS-arm64.zip":
+            if path.name != "DeskLink-macOS-arm64.dmg":
                 continue
             key = "macOS-arm64"
         else:
+            if path.suffix != ".rpm":
+                continue
             match = RPM.fullmatch(path.name)
-            if not match:
-                continue
-            key = f"{match[2]}-{match[3]}"
-            if key not in expected:
-                continue
+            require(match, f"Unexpected Fedora installer: {path.name}")
+            key = f"Linux-{match[2]}"
             version = version or match[1]
             require(match[1] == version, f"Wrong RPM version: {path.name}")
         require(key not in packages, f"Duplicate installer for {key}")
         data = path.read_bytes()
         if mac:
-            check_zip(data, version)
+            check_dmg(data)
         else:
             require(len(data) > 96 and data.startswith(b"\xed\xab\xee\xdb"), f"Invalid RPM: {path.name}")
         digest = hashlib.sha256(data).hexdigest()
@@ -252,5 +247,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (RuntimeError, OSError, ValueError, KeyError, BadZipFile, plistlib.InvalidFileException) as exc:
+    except (RuntimeError, OSError, ValueError, KeyError) as exc:
         sys.exit(str(exc))

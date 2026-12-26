@@ -6,7 +6,7 @@ from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 import os
-import plistlib
+import struct
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -15,13 +15,12 @@ from zipfile import ZipFile
 
 import release
 
-TAG = "desklink-v1.27.0"
+TAG = "desklink-v1.27.1"
 SHA = "a" * 40
 NAMES = {
-    "DeskLink-1.27.0-macOS-arm64.zip",
-    "DeskLink-1.27.0-fc44-x86_64.rpm",
-    "DeskLink-1.27.0-fc45-x86_64.rpm",
-    "DeskLink-1.27.0-fc45-aarch64.rpm",
+    "DeskLink-1.27.1-macOS-arm64.dmg",
+    "DeskLink-1.27.1-Linux-x86_64.rpm",
+    "DeskLink-1.27.1-Linux-aarch64.rpm",
 }
 
 
@@ -79,31 +78,33 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.api = API()
-        self.zip = self.root / "DeskLink-macOS-arm64.zip"
-        with ZipFile(self.zip, "w") as archive:
-            prefix = "DeskLink/DeskLink.app/Contents/"
-            archive.writestr(prefix + "Info.plist", plistlib.dumps({
-                "CFBundleIdentifier": "org.deskflow.quick", "CFBundleShortVersionString": "1.27.0.0"}))
-            for name in ["Deskflow", "deskflow-core"]:
-                archive.writestr(prefix + "MacOS/" + name, b"executable")
+        self.dmg = self.root / "DeskLink-macOS-arm64.dmg"
+        trailer = bytearray(512)
+        struct.pack_into(">4sII", trailer, 0, b"koly", 4, 512)
+        struct.pack_into(">QQ", trailer, 24, 0, 1024)
+        struct.pack_into(">QQ", trailer, 216, 1024, 8)
+        self.dmg.write_bytes(b"x" * 1024 + b"<plist/>" + trailer)
         target = self.root / "fedora"
         target.mkdir()
-        for suffix in ["fc44.x86_64", "fc45.x86_64", "fc45.aarch64"]:
-            self.rpm = target / f"deskflow-quick-1.27.0.0-17.2.{suffix}.rpm"
+        for suffix in ["fc44.x86_64", "fc44.aarch64"]:
+            self.rpm = target / f"deskflow-quick-1.27.1.0-17.2.{suffix}.rpm"
             self.rpm.write_bytes(b"\xed\xab\xee\xdb" + b"x" * 96 + suffix.encode())
         (target / "quick-pairing-check.tar.gz").write_bytes(b"test")
-        (target / "deskflow-quick-tests.fc44.x86_64.rpm").write_bytes(b"ignored")
 
     def publish(self, platform):
-        packages = release.artifacts(self.root, platform, "1.27.0")
+        packages = release.artifacts(self.root, platform, "1.27.1")
         return release.publish(self.api, TAG, SHA, packages)
 
     def test_two_jobs_one_release(self):
         self.assertIn("awaiting", self.publish("fedora"))
         self.assertTrue(self.api.draft["draft"])
-        self.assertEqual(len(self.api.draft["assets"]), 3)
+        self.assertEqual(len(self.api.draft["assets"]), 2)
         description = self.api.draft["body"]
         self.assertIn("Deskflow 的非官方换壳版", description)
+        self.assertIn("Fedora 44 和 45", description)
+        self.assertIn("其他 Linux 发行版不保证兼容", description)
+        self.assertIn("未经 Apple 公证", description)
+        self.assertNotIn(".zip", description)
         self.assertNotIn(".sha256", description)
         for name in NAMES:
             self.assertIn("/releases/download/" + TAG + "/" + name, description)
@@ -160,16 +161,11 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(self.api.draft["draft"])
         self.api.fail = None
         self.publish("fedora")
-        self.assertEqual(len(self.api.draft["assets"]), 3)
+        self.assertEqual(len(self.api.draft["assets"]), 2)
 
     def test_installer_validation(self):
-        for platform in ("fedora", "macos"):
-            with self.assertRaisesRegex(RuntimeError, "version"):
-                release.artifacts(self.root, platform, "1.27.1")
-        with ZipFile(self.zip, "a") as archive:
-            archive.writestr("DeskLink/DeskLink.app/Contents/MacOS/PairingTests", b"test")
-        with self.assertRaisesRegex(RuntimeError, "executable"):
-            self.publish("macos")
+        with self.assertRaisesRegex(RuntimeError, "version"):
+            release.artifacts(self.root, "fedora", "1.27.0")
         self.rpm.with_suffix(".rpm.sha256").write_text("0" * 64)
         with self.assertRaisesRegex(RuntimeError, "Checksum"):
             self.publish("fedora")
@@ -177,6 +173,48 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Missing installers"):
             self.publish("fedora")
         self.assertFalse(self.api.writes)
+
+    def test_extra_fedora_targets_and_duplicates(self):
+        for name, error in [
+            ("deskflow-quick-1.27.1.0-17.2.fc45.x86_64.rpm", "Unexpected Fedora"),
+            ("deskflow-quick-1.27.1.0-17.2.fc44.i686.rpm", "Unexpected Fedora"),
+            ("deskflow-quick-1.27.1.0-17.2.fc44.aarch64.rpm", "Duplicate"),
+            ("deskflow-quick-1.27.0.0-17.2.fc44.x86_64.rpm", "version"),
+        ]:
+            path = self.root / name
+            path.write_bytes(self.rpm.read_bytes())
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, error):
+                self.publish("fedora")
+            path.unlink()
+        self.assertFalse(self.api.writes)
+
+    def test_dmg_trailer(self):
+        original = self.dmg.read_bytes()
+        for offset, replacement in [
+            (0, b"PK"), (-512, b"fake"), (-504, bytes(4)), (-488, b"\xff" * 8), (-288, b"\xff" * 8)
+        ]:
+            data = bytearray(original)
+            data[offset:offset + len(replacement)] = replacement
+            self.dmg.write_bytes(data)
+            with self.subTest(offset=offset), self.assertRaises(RuntimeError):
+                self.publish("macos")
+        with ZipFile(self.dmg, "w") as archive:
+            archive.writestr("DeskLink.app/Contents/MacOS/Deskflow", b"x" * 1024)
+        with self.assertRaisesRegex(RuntimeError, "ZIP"):
+            self.publish("macos")
+        self.dmg.rename(self.dmg.with_suffix(".zip"))
+        with self.assertRaisesRegex(RuntimeError, "Missing installers"):
+            self.publish("macos")
+        self.assertFalse(self.api.writes)
+
+    def test_old_release_stays_untouched(self):
+        old = dict(tag_name="desklink-v1.27.0", draft=False, prerelease=False, immutable=True)
+        self.api.others.append(old.copy())
+        self.publish("macos")
+        self.assertTrue(self.api.draft["draft"])
+        self.publish("fedora")
+        self.assertEqual(self.api.others, [old])
+        self.assertEqual(self.api.draft["make_latest"], "true")
 
     def test_offline_check_and_forbidden_refs(self):
         args = ["release.py", str(self.root), "--platform", "macos"]

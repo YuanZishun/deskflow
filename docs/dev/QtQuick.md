@@ -1,6 +1,6 @@
 # DeskLink · Deskflow 原生 Qt Quick 实施清单
 
-DeskLink 是基于 Deskflow 的非官方换壳版。下载、平台要求和回退方式见[预览包说明](QuickPackages.md)。
+DeskLink 是基于 Deskflow 的非官方换壳版。下载、平台要求和回退方式见[安装与打包说明](QuickPackages.md)。
 
 基线为 YuanZishun/deskflow 的 master df2e604e7，本地分支 feat/qt-quick-ui。原型资料只读，保留以下校验值作为本地设计基准。
 
@@ -95,6 +95,11 @@ DeskLink 是基于 Deskflow 的非官方换壳版。下载、平台要求和回�
 - `bf0b6cb0e` 在 macOS arm64 通过 42 组 CTest，3 个真实按键注入用例按默认策略跳过。Fedora 44 x86_64 运行同提交的 DiscoveryTests，9 项通过。两端并行运行 `DiscoveryTests --check-lan 对方IPv4`，均返回 0。该参数仅用于比对发现结果，不作为探测目标。测试使用独立发现端口，不连接真实键鼠核心。
 - 第 7 次构建的三个 Fedora 目标均通过容器内编译、测试、全新安装和启动自检，自动发布至 `quick-preview`。已从公开页面下载 Fedora 44 x86_64 安装包并比对校验值。macOS 云端排队期间，本机打包通过签名、解压运行、无私有配置和校验值检查。保留用户原有的键鼠连接，不在共享中替换可执行文件。
 
+### 1.27.1 发布验收
+
+- 每种 CPU 架构仅在 Fedora 44 编译一次。用两个全新的容器分别验证 Fedora 44 和 45。核对架构、系统版本、同一 SHA-256、实际安装版本、Qt 与 OpenSSL 依赖、核心和经典入口、Quick 界面离屏启动。失败时禁止上传该架构的 RPM。
+- macOS 验证 DMG 的只读挂载、Applications 链接、应用签名和版本。复制应用到隔离的内置盘目录，推出镜像后验证启动。真实桌面首次授权和跨屏体验仍需实机验收。
+
 ## macOS 按键注入排查
 
 三条失败路径都已正确生成键码，随后报告 HID 发送失败，最后读不到目标按键。单独的只读探针对比了相同程序在两种环境下的行为。没有向日用桌面发送按键或改动系统授权。
@@ -139,10 +144,13 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ctest --test-dir "$D/mac15/s
 qmllint src/lib/gui/quick/qml/*.qml
 cmake --install "$D/mac15" --prefix "$D/mac15-package"
 mkdir -p dist
-zsh deploy/mac/package-quick-test.zsh "$D/mac15-package/Deskflow.app" dist/Deskflow-Quick-new.zip
+python3 -m venv "$D/dmg-tools"
+source "$D/dmg-tools/bin/activate"
+python3 -m pip install --require-hashes -r deploy/mac/requirements-dmg.txt
+zsh deploy/mac/package-quick-test.zsh "$D/mac15-package/Deskflow.app" dist/DeskLink-macOS-arm64.dmg
 ```
 
-将 ZIP 解压到内置盘，退出正在运行的 Deskflow，再双击 `Deskflow.app`。应用沿用同目录中已有的 `TestProfile`，新安装默认使用 `~/Library/Application Support/Deskflow Quick`，不修改日用版配置。每台机器独立解压并保管私钥。同包的 Widgets 与 Quick 共用测试配置及单实例限制。回退时先退出应用，再从所在目录运行 `./Deskflow.app/Contents/MacOS/Deskflow --widgets`。
+退出同机的 Deskflow 或 DeskLink 后打开 DMG，将 DeskLink 拖到「应用程序」，推出镜像并从内置盘启动。默认配置位于 `~/Library/Application Support/Deskflow Quick`。每台电脑独立生成证书并保管私钥。同包的 Widgets 与 Quick 共用测试配置和单实例限制。回退时先退出应用，再运行 `/Applications/DeskLink.app/Contents/MacOS/Deskflow --widgets`。
 
 ## 首次本机验证记录（启用自动打包前）
 

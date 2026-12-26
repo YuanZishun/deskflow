@@ -2,43 +2,55 @@
 # SPDX-FileCopyrightText: (C) 2026 Deskflow Developers
 # SPDX-License-Identifier: MIT
 
-# Only stage an installed and signed test app. Never copy a previous TestProfile.
+# Only stage an installed and signed app. Never copy a previous TestProfile.
 set -euo pipefail
 umask 077
 root="${0:A:h}"
 if (( $# != 2 )); then
-  echo "Usage: $0 /path/to/installed/Deskflow.app new-archive.zip" >&2
+  echo "Usage: $0 /path/to/installed/Deskflow.app new-installer.dmg" >&2
   exit 2
 fi
 app="${1:A}"
-archive="${2:A}"
+installer="${2:A}"
 fail() { print -u2 -- "DeskLink: $*"; exit 1; }
 [[ -x "$app/Contents/MacOS/Deskflow" && -x "$app/Contents/MacOS/deskflow-core" ]]
 [[ -f "$app/Contents/Resources/qml/QtQuick/Controls/Basic/qmldir" ]]
-[[ ! -e "$archive" ]] || { echo "Already exists: $archive" >&2; exit 1; }
+[[ "$installer" == *.dmg ]] || fail "Expected a .dmg output file."
+[[ ! -e "$installer" ]] || { echo "Already exists: $installer" >&2; exit 1; }
 private_files="$(find "$app" \( -iname '*.pem' -o -iname '*.key' -o -iname '*.p12' -o -iname paired.json \
   -o -iname trusted-servers -o -iname trusted-clients -o -iname TestProfile -o -iname quick.ini \) -print)"
 [[ -z "$private_files" ]] || fail "Refusing to package profile or certificate files: $private_files"
 /usr/bin/codesign --verify --deep --strict "$app"
 stage="$(mktemp -d "${TMPDIR:-/private/tmp}/deskflow-check.XXXXXXXX")"
-package="$stage/DeskLink"
-mkdir -p "$package"
-/usr/bin/ditto "$app" "$package/DeskLink.app"
-if [[ -z "${DESKLINK_RELEASE_VERSION:-}" ]]; then
-  # Keep the test fixtures out of the installer distributed to users.
-  mkdir -p "$package/投送样本/子目录" "$package/投送样本/空文件夹"
-  cp "$root/../../docs/dev/QtQuick-Two-Macs.md" "$package/双机验收.md"
-  printf 'DeskLink · A → B\n中文路径 · 12345\n' > "$package/投送样本/子目录/校验.txt"
-  for i in {1..320}; do
-    printf '%03d  DeskLink  ·  翻页与定向按键测试  ·  ABC 123\n' "$i"
-  done > "$package/投送样本/翻页测试.txt"
-  : > "$package/投送样本/空文件.txt"
-fi
-# Preserve the bundle's signed files, but keep resource-fork sidecars and
-# build-host attributes out of the public ZIP and its executable directory.
-/usr/bin/ditto -c -k --norsrc --noextattr --noacl --keepParent "$package" "$stage/package.zip"
-/usr/bin/ditto -x -k "$stage/package.zip" "$stage/check"
-unpacked="$stage/check/DeskLink"
+# Generate the Finder layout headlessly so both CI and local builds use the
+# same drag target, positions and Retina artwork. The volume contains no QA data.
+image="$stage/DeskLink.dmg"
+mount="$stage/volume"
+unpacked="$stage/check"
+mkdir -p "$mount" "$unpacked"
+/usr/bin/swift -module-cache-path "$stage/SwiftCache" "$root/installer-art.swift" "$stage"
+python3 -B -m dmgbuild -s "$root/desklink-dmg.py" -D "app=$app" -D "background=$stage/background.png" DeskLink "$image"
+/usr/bin/hdiutil verify "$image"
+
+# Never execute the mounted bundle. Simulate the copy to an internal disk and
+# detach before probing the app, catching links back to the installer.
+mounted=0
+cleanup() {
+  if (( mounted )); then
+    /usr/bin/hdiutil detach "$mount" -quiet || print -u2 -- "Could not detach $mount"
+  fi
+}
+trap cleanup EXIT
+/usr/bin/hdiutil attach "$image" -mountpoint "$mount" -nobrowse -readonly -quiet
+mounted=1
+[[ -L "$mount/Applications" && "$(/usr/bin/readlink "$mount/Applications")" == /Applications ]] ||
+  fail "Missing Applications drop target."
+[[ -d "$mount/DeskLink.app" && ! -L "$mount/DeskLink.app" && -s "$mount/.DS_Store" &&
+   -s "$mount/.background.tiff" && -s "$mount/.VolumeIcon.icns" ]] || fail "Incomplete installer layout."
+/usr/bin/codesign --verify --deep --strict "$mount/DeskLink.app"
+/usr/bin/ditto "$mount/DeskLink.app" "$unpacked/DeskLink.app"
+/usr/bin/hdiutil detach "$mount" -quiet
+mounted=0
 contents="$unpacked/DeskLink.app/Contents"
 /usr/bin/codesign --verify --deep --strict "$unpacked/DeskLink.app"
 [[ -x "$contents/MacOS/Deskflow" && ! -e "$unpacked/TestProfile" ]]
@@ -59,12 +71,6 @@ fi
 check_plist NSBonjourServices.0 _deskflow-q._tcp
 [[ -n "$(/usr/bin/plutil -extract NSLocalNetworkUsageDescription raw -o - "$plist")" ]] || fail "Missing network usage description."
 /usr/bin/cmp "$root/../../src/apps/res/DeskLink.icns" "$contents/Resources/DeskLink.icns"
-if [[ -z "${DESKLINK_RELEASE_VERSION:-}" ]]; then
-  /usr/bin/cmp "$root/../../docs/dev/QtQuick-Two-Macs.md" "$unpacked/双机验收.md"
-  /usr/bin/diff -r "$package/投送样本" "$unpacked/投送样本"
-else
-  [[ ! -e "$unpacked/双机验收.md" && ! -e "$unpacked/投送样本" ]] || fail "Unexpected QA fixtures."
-fi
 if [[ "${DESKFLOW_QUICK_SMOKE_TEST:-0}" == 1 ]]; then
   for file in Resources/{LICENSE,LICENSE_EXCEPTION,LICENSE_MBEDTLS,qt.conf} \
       PlugIns/{platforms/libqcocoa,imageformats/libqsvg}.dylib \
@@ -102,7 +108,7 @@ if [[ "${DESKFLOW_QUICK_SMOKE_TEST:-0}" == 1 ]]; then
   "$contents/MacOS/Deskflow" --quick-smoke-test 2>&1 | tee "$stage/smoke.log"
   grep -Fq 'Deskflow Quick ready' "$stage/smoke.log" || fail "Missing QA smoke test marker."
 fi
-# Publish only after the archived copy passes the checks.
-/bin/mv "$stage/package.zip" "$archive"
-/usr/bin/shasum -a 256 "$archive"
+# Publish only after the copied app passes the checks.
+/bin/mv "$image" "$installer"
+/usr/bin/shasum -a 256 "$installer"
 echo "Checked copy: $unpacked"
