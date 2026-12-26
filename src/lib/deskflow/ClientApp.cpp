@@ -18,6 +18,7 @@
 #include "deskflow/Computer.h"
 #include "deskflow/DisplayException.h"
 #include "deskflow/ipc/CoreIpc.h"
+#include "deskflow/ipc/InputFallback.h"
 #include "net/NetworkAddress.h"
 #include "net/SocketException.h"
 #include "net/SocketMultiplexer.h"
@@ -50,6 +51,10 @@ ClientApp::ClientApp(IEventQueue *events, const QString &processName) : App(even
 
 void ClientApp::parseArgs()
 {
+  using deskflow::core::ipc::InputFallback;
+  const auto fallbackPort = InputFallback::decode(qgetenv(InputFallback::environment));
+  qunsetenv(InputFallback::environment);
+
   // save server addresses (comma-separated list supported)
   if (const auto addressList = Settings::value(Settings::Client::RemoteHost).toString(); !addressList.isEmpty()) {
     const int port = Settings::value(Settings::Core::Port).toInt();
@@ -85,6 +90,13 @@ void ClientApp::parseArgs()
     if (m_serverAddresses.isEmpty()) {
       LOG_CRIT("%s: no valid server addresses specified" BYE, qPrintable(processName()), qPrintable(processName()));
       bye(s_exitFailed);
+    }
+
+    // Preserve the configured address as the first choice. Client::connect
+    // resolves each entry and applies the same TLS peer checks on every retry.
+    if (fallbackPort && m_serverAddresses.size() == 1 && InputFallback::allowed()) {
+      m_serverAddresses.append(NetworkAddress("127.0.0.1", fallbackPort));
+      m_inputFallbackPort = fallbackPort;
     }
 
     LOG_INFO("configured %zu server address(es)", static_cast<size_t>(m_serverAddresses.size()));
@@ -284,7 +296,9 @@ bool ClientApp::startClient()
       LOG_INFO("started client");
     }
 
-    m_client->setServerAddress(getCurrentServerAddress());
+    // Never change the configured target's behaviour, even for a manually
+    // entered loopback address matching the optional second entry.
+    m_client->setServerAddress(getCurrentServerAddress(), m_currentServerIndex == 1 ? m_inputFallbackPort : 0);
     m_client->connect(m_lastServerAddressIndex);
 
     return true;

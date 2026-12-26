@@ -51,6 +51,14 @@ def body(version, sha):
         lines.append(f"- {label} · [{name}]({WEB}/releases/download/desklink-v{version}/{name})")
     lines += [
         "",
+        "## 连接与诊断",
+        "",
+        "- 两端升级并开启「允许被发现」后，局域网直连受限时可尝试自动回连。设备码和证书验证仍然生效。"
+        "网络完全隔离时需要切换到允许设备互访的局域网。",
+        "- 在「连接诊断」查看防火墙与键盘状态，应用只检查规则，不会修改防火墙。"
+        "用 ⌘⇧L（Mac）或 Ctrl+Shift+L（Linux）打开脱敏的调试日志。",
+        "- 改进 Wayland 键盘晚就绪和暂停后的恢复，以及 Mac 输入法缺少键盘布局时的处理。",
+        "",
         "## 安装与权限",
         "",
         "请先退出同机运行的 Deskflow 或 DeskLink。可将本地 SHA-256 与 GitHub 附件显示的摘要比对。",

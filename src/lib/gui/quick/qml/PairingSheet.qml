@@ -18,6 +18,7 @@ DfSheet {
     property bool localKeyboard
     property string feedback
     signal connectionRequested()
+    signal debugRequested()
 
     readonly property bool networkBusy: !!backend.pairing
     readonly property bool busy: networkBusy || pairingPending || connectionPending
@@ -341,11 +342,21 @@ DfSheet {
             text: sheet.feedback || (sheet.connectionPending ? (sheet.backend.pairingStatus || qsTr("正在请求连接…"))
                 : sheet.pairingPending ? (sheet.backend.pairingStatus || qsTr("正在验证设备码…"))
                 : sheet.networkBusy ? qsTr("正在处理其他请求…")
+                : !digits.text.length && sheet.backend.visibleToPeers
+                    ? qsTr("输满后自动配对。双方能互相发现时，直连失败可自动尝试回连。")
                 : qsTr("输满 6 位自动配对，也可按回车或点击「配对」。"))
             color: sheet.feedback ? Theme.red : Theme.muted
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             font.pixelSize: 13
+        }
+        DfButton {
+            Layout.alignment: Qt.AlignHCenter
+            objectName: "pairingDebug"
+            visible: !!sheet.feedback && !!sheet.backend.debugLog
+            text: qsTr("查看调试日志")
+            kind: "link"
+            onClicked: sheet.debugRequested()
         }
         RowLayout {
             Layout.topMargin: 5

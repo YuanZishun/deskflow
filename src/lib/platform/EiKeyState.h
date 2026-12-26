@@ -25,7 +25,8 @@ public:
   EiKeyState(EiComputer *computer, IEventQueue *events);
   ~EiKeyState() override;
 
-  void init(int fd, std::size_t len);
+  // Install the device map only when it can be read and compiled completely.
+  bool init(int fd, std::size_t len);
   void initDefaultKeymap();
 
   // IKeyState overrides

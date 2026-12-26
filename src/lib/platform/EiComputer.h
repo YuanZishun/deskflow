@@ -10,6 +10,7 @@
 
 #include "deskflow/IComputer.h"
 #include "deskflow/PlatformComputer.h"
+#include "platform/EiEmulation.h"
 #ifdef HAVE_LIBPORTAL_SHORTCUTS
 #include "platform/PortalGlobalShortcuts.h"
 #endif
@@ -118,6 +119,9 @@ protected:
 private:
   void initEi();
   void cleanupEi();
+  void bindKeyboard(ei_device *device);
+  void keyboardReady();
+  void keyboardUnavailable();
   void sendEvent(EventTypes type, void *data);
   ButtonID mapButtonFromEvdev(ei_event *event) const;
   void onKeyEvent(ei_event *event);
@@ -132,7 +136,7 @@ private:
 
   void handleConnectedToEisEvent(const Event &event);
   void handlePortalSessionClosed();
-  void ensureEmulating() const;
+  bool ensureEmulating(ei_device *device) const;
   void stopEmulating() const;
   void cancelIdleEmulationTimer() const;
   void updatePortalGlobalShortcuts();
@@ -168,12 +172,14 @@ private:
   ei_device *m_eiKeyboard = nullptr;
   ei_device *m_eiAbs = nullptr;
 
-  mutable std::uint32_t m_sequenceNumber = 0;
+  std::uint32_t m_sequenceNumber = 0;
 
   // Lazily-started EIS emulation: only grab while relayed input is actually
   // flowing, and release after a short idle so the compositor can DPMS-sleep
   // this computer even while the deskflow cursor logically sits on it.
-  mutable bool m_isEmulating = false;
+  mutable EiEmulation<ei_device> m_emulation;
+  bool m_keyboardUnavailable = false;
+  bool m_usingFallbackKeymap = false;
   mutable EventQueueTimer *m_idleEmulationTimer = nullptr;
   // Chosen empirically on one machine in 2026-06; not derived from any protocol constant.
   static constexpr double s_idleEmulationTimeout = 4.0;

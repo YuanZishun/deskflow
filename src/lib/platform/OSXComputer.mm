@@ -738,6 +738,16 @@ void OSXComputer::enable()
       });
       dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
       dispatch_release(sem);
+      if (m_isPrimary) {
+        if (!CGEventTapIsEnabled(m_eventTapPort)) {
+          LOG_WARN("macOS keyboard event tap unavailable");
+        } else if (@available(macOS 10.15, *)) {
+          if (CGPreflightListenEventAccess())
+            LOG_INFO("macOS keyboard capture ready");
+          else
+            LOG_WARN("macOS keyboard capture permission unavailable");
+        }
+      }
     } else {
       LOG_ERR("failed to create a CFRunLoopSourceRef for the quartz event tap");
     }
@@ -1084,7 +1094,6 @@ bool OSXComputer::onKey(CGEventRef event)
   // get the key and active modifiers
   uint32_t virtualKey = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
   CGEventFlags macMask = CGEventGetFlags(event);
-  LOG_VERBOSE("event: Key event kind: %d, keycode=%d", eventKind, virtualKey);
 
   // Special handling to track state of modifiers
   if (eventKind == kCGEventFlagsChanged) {

@@ -7,7 +7,11 @@
 #pragma once
 
 #include "ClipboardPolicy.h"
+#include "DebugLog.h"
 #include "Discovery.h"
+#include "FirewallCheck.h"
+#include "InputLink.h"
+#include "KeyboardCheck.h"
 #include "Pairing.h"
 #include "ScreenLayoutModel.h"
 #include "Shortcuts.h"
@@ -34,6 +38,7 @@ class QuickController : public QObject
   Q_PROPERTY(QString error READ error NOTIFY changed)
   Q_PROPERTY(QStringList clients READ clients NOTIFY changed)
   Q_PROPERTY(QStringList history READ history NOTIFY changed)
+  Q_PROPERTY(QObject *debugLog READ debugLog CONSTANT)
   Q_PROPERTY(QString fingerprint READ fingerprint NOTIFY changed)
   Q_PROPERTY(QString peerFingerprint READ peerFingerprint NOTIFY changed)
   Q_PROPERTY(QString pendingClient READ pendingClient NOTIFY changed)
@@ -52,6 +57,10 @@ class QuickController : public QObject
   Q_PROPERTY(bool canSwitchControl READ canSwitchControl NOTIFY changed)
   Q_PROPERTY(QString permissionStatus READ permissionStatus NOTIFY changed)
   Q_PROPERTY(QString networkStatus READ networkStatus NOTIFY changed)
+  Q_PROPERTY(QString firewallStatus READ firewallStatus NOTIFY checksChanged)
+  Q_PROPERTY(QString firewallHint READ firewallHint NOTIFY checksChanged)
+  Q_PROPERTY(QString keyboardStatus READ keyboardStatus NOTIFY checksChanged)
+  Q_PROPERTY(QString keyboardHint READ keyboardHint NOTIFY checksChanged)
   Q_PROPERTY(QString controlTarget READ controlTarget NOTIFY changed)
   Q_PROPERTY(bool pairing READ pairing NOTIFY changed)
   Q_PROPERTY(QString pairingError READ pairingError NOTIFY changed)
@@ -99,6 +108,10 @@ public:
   QString fingerprint() const;
   QString theme() const;
   QVariantList devices() const;
+  QObject *debugLog()
+  {
+    return &m_debugLog;
+  }
   QObject *layout()
   {
     return &m_layout;
@@ -130,6 +143,19 @@ public:
   }
   void setEdgeGlow(bool enabled);
   QString networkStatus() const;
+  QString firewallStatus() const
+  {
+    return m_firewall.status();
+  }
+  QString firewallHint() const;
+  QString keyboardStatus() const
+  {
+    return m_keyboard.status();
+  }
+  QString keyboardHint() const
+  {
+    return m_keyboard.hint();
+  }
   Q_INVOKABLE void requestInputAccess();
   bool canSwitchControl() const
   {
@@ -188,6 +214,7 @@ public:
 
 Q_SIGNALS:
   void changed();
+  void checksChanged();
   void paired(const QString &name, const QString &host);
   void pairingFailed(const QString &message);
   void peerConnectionResult(const QString &host, bool accepted, const QString &message);
@@ -202,16 +229,24 @@ private:
   bool launch();
   void onFingerprint(const QString &text);
   QString trustPath() const;
-  bool fail(const QString &message);
+  bool fail(const QString &message, const QString &category = QStringLiteral("system"));
+  void observeDiagnostics();
+  void refreshFirewall();
+  bool inputFallbackAvailable(bool serve) const;
   void record(const QString &message);
   void updateDiscovery();
   void configurePairing();
   void refreshConfig();
   void applyConfig();
-  bool activatePeer(const Pairing::Peer &peer, bool localKeyboard);
+  bool activatePeer(const Pairing::Peer &peer, bool localKeyboard, bool inputFallback);
   void onRequest(const Pairing::Peer &peer, SecureChannel *channel, const QJsonObject &message);
   void identifyNext();
 
+  DebugLog m_debugLog;
+  FirewallCheck m_firewall;
+  KeyboardCheck m_keyboard;
+  quint16 m_unreachablePort = 0;
+  QTimer m_inputCheck;
   // CoreProcess and the editor borrow this configuration.
   ServerConfig m_config;
   ScreenLayoutModel m_layout{m_config};
@@ -223,6 +258,7 @@ private:
   Shortcuts m_shortcuts{m_config};
   ClipboardPolicy m_clipboard{m_config};
   Pairing m_pairing{Settings::tlsDir()};
+  InputLink m_inputLink{m_pairing, m_debugLog};
   Transfers m_transfers;
   std::optional<quint64> m_transferRequest;
   QStringList m_identifyQueue;

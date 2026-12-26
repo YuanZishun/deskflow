@@ -84,10 +84,18 @@ public:
   void setAddress(const QString &address)
   {
     m_address = correctedAddress(address);
+    m_inputFallbackPort = 0;
+  }
+  // Set only after selecting the paired desktop peer. A new target or role
+  // always drops the old hint, even if it names the same address.
+  void setInputFallbackPort(quint16 port)
+  {
+    m_inputFallbackPort = port;
   }
   void setMode(Settings::CoreMode mode)
   {
     m_mode = mode;
+    m_inputFallbackPort = 0;
   }
 
 Q_SIGNALS:
@@ -138,6 +146,7 @@ private:
 
   const ServerConfig &m_serverConfig;
   QString m_address;
+  quint16 m_inputFallbackPort = 0;
   ProcessState m_processState = ProcessState::Stopped;
   ConnectionState m_connectionState = ConnectionState::Disconnected;
   Settings::CoreMode m_mode = Settings::CoreMode::None;

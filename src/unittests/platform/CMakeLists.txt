@@ -1,6 +1,14 @@
 # SPDX-FileCopyrightText: (C) 2025 - 2026 Deskflow Developers
 # SPDX-License-Identifier: MIT
 
+# Pure device-state tests, no compositor, libei backend or input permissions.
+create_test(
+  NAME EiEmulationTests
+  DEPENDS common
+  SOURCE EiEmulationTests.cpp
+  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+)
+
 if (WIN32)
   create_test(
     NAME MSWindowsClipboardTests

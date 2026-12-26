@@ -13,8 +13,12 @@
 #include "deskflow/AppUtil.h"
 #include "platform/XDGKeyUtil.h"
 
+#include <algorithm>
+#include <cerrno>
 #include <cstddef>
-#include <memory>
+#include <cstring>
+#include <limits>
+#include <string>
 #include <unistd.h>
 
 namespace deskflow {
@@ -47,39 +51,46 @@ void EiKeyState::initDefaultKeymap()
   m_xkbState = xkb_state_new(m_xkbKeymap);
 }
 
-void EiKeyState::init(int fd, size_t len)
+bool EiKeyState::init(int fd, std::size_t len)
 {
-  auto buffer = std::make_unique<char[]>(len + 1);
-  lseek(fd, 0, SEEK_SET);
-
-  if (auto sz = read(fd, buffer.get(), len); (size_t)sz < len) {
-    LOG_WARN("failed to create xkb context: %s", strerror(errno));
-    return;
+  if (fd < 0 || !len || len > static_cast<std::size_t>(std::numeric_limits<off_t>::max()))
+    return false;
+  // The descriptor belongs to libei. Do not change its position or treat a
+  // short read as a complete keymap. Allocate only for bytes actually read.
+  std::string buffer;
+  char chunk[8192];
+  while (buffer.size() < len) {
+    const auto count =
+        pread(fd, chunk, std::min(sizeof(chunk), len - buffer.size()), static_cast<off_t>(buffer.size()));
+    if (count < 0 && errno == EINTR)
+      continue;
+    if (count <= 0)
+      return false;
+    buffer.append(chunk, static_cast<std::size_t>(count));
   }
 
-  // See xkbcommon/libxkbcommon issue #307, xkb_keymap_new_from_buffer fails if
-  // we have a terminating null byte. Since we can't control whether the other
-  // end sends that byte, enforce null-termination in our buffer and pass the
-  // whole thing as string.
-
-  buffer[len] = '\0'; // guarantee null-termination
-  auto keymap = xkb_keymap_new_from_string(m_xkb, buffer.get(), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
-  if (!keymap) {
-    LOG_WARN("failed to compile keymap, falling back to defaults");
-    // Falling back to layout "us" is a lot more useful than segfaulting
-    initDefaultKeymap();
-    return;
+  // Some compositors include a trailing NUL in the reported size.
+  if (buffer.back() == '\0')
+    buffer.pop_back();
+  if (buffer.empty() || buffer.find('\0') != std::string::npos)
+    return false;
+  auto keymap =
+      xkb_keymap_new_from_string(m_xkb, buffer.c_str(), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+  if (!keymap)
+    return false;
+  auto state = xkb_state_new(keymap);
+  if (!state) {
+    xkb_keymap_unref(keymap);
+    return false;
   }
 
-  if (m_xkbKeymap) {
-    xkb_keymap_unref(m_xkbKeymap);
-  }
-  m_xkbKeymap = keymap;
-
-  if (m_xkbState) {
+  if (m_xkbState)
     xkb_state_unref(m_xkbState);
-  }
-  m_xkbState = xkb_state_new(m_xkbKeymap);
+  if (m_xkbKeymap)
+    xkb_keymap_unref(m_xkbKeymap);
+  m_xkbKeymap = keymap;
+  m_xkbState = state;
+  return true;
 }
 
 EiKeyState::~EiKeyState()

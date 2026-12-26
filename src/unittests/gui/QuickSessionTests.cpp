@@ -10,6 +10,7 @@
 #include "net/FingerprintDatabase.h"
 
 #include <QApplication>
+#include <QJSValue>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QNetworkInterface>
@@ -165,6 +166,52 @@ int pairInWindow(
 }
 
 #ifndef Q_OS_WIN
+constexpr quint16 kReturnPort = 49153;
+constexpr quint16 kDiscoveryPort = 49154;
+
+QHostAddress lanAddress(const QHostAddress &target, bool receive)
+{
+  const auto interfaces = QNetworkInterface::allInterfaces();
+  for (const auto &iface : interfaces) {
+    if (!NetworkMonitor::isLanInterface(iface) || !iface.flags().testFlag(QNetworkInterface::CanMulticast))
+      continue;
+    const auto entries = iface.addressEntries();
+    for (const auto &entry : entries) {
+      const auto address = entry.ip();
+      if (address.protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() <= 0)
+        continue;
+      if (receive ? address == target : target != entry.broadcast() && target.isInSubnet(address, entry.prefixLength()))
+        return address;
+    }
+  }
+  return {};
+}
+
+// A discovery view can contain unrelated production devices. Activate only
+// the delegate whose full endpoint and test name match the receiver.
+QQuickItem *pairButton(QQuickItem *item, const QString &host)
+{
+  if (item->objectName() == "pairDevice" && item->isVisible() && item->isEnabled()) {
+    for (auto *row = item->parentItem(); row; row = row->parentItem()) {
+      auto data = row->property("modelData");
+      if (!data.isValid())
+        continue;
+      if (data.metaType() == QMetaType::fromType<QJSValue>())
+        data = data.value<QJSValue>().toVariant();
+      const auto peer = data.toMap();
+      return peer.value("host") == host && peer.value("port").toUInt() == kReturnPort &&
+                     peer.value("name") == "second" && !peer.value("paired").toBool()
+                 ? item
+                 : nullptr;
+    }
+  }
+  for (auto *child : item->childItems()) {
+    if (auto *button = pairButton(child, host))
+      return button;
+  }
+  return nullptr;
+}
+
 QByteArray readOffer()
 {
   // Bound both waiting time and input size. Never put the code in argv or test output.
@@ -207,6 +254,126 @@ class QuickSessionTests final : public QObject
 
 public:
 #ifndef Q_OS_WIN
+  static int lanReturn(bool receive, const QString &host, const QTemporaryDir &profile)
+  {
+    const QHostAddress target(host);
+    if (QGuiApplication::platformName() != "offscreen" || !QuickController::validAddress(host) ||
+        target.protocol() != QAbstractSocket::IPv4Protocol || target.isLoopback() ||
+        (!receive && QNetworkInterface::allAddresses().contains(target)) ||
+        isatty(receive ? STDOUT_FILENO : STDIN_FILENO))
+      return 30;
+    const auto local = lanAddress(target, receive);
+    if (local.isNull())
+      return 40;
+
+    const auto endpoint = isolate(profile, receive ? "second" : "first");
+    if (QDir(Settings::settingsPath()) != QDir(profile.path()) || !TlsUtility::generateCertificate())
+      return 21;
+    QuickController controller(QCoreApplication::applicationFilePath(), endpoint, [] { return false; });
+    auto &pairing = controller.m_pairing;
+    auto &discovery = controller.m_discovery;
+    if (!pairing.listen(
+            controller.localName(), Settings::value(Settings::Security::Certificate).toString(), local, kReturnPort
+        ))
+      return 22;
+    controller.m_discoveryAvailable = discovery.startOnPort(controller.localName(), kReturnPort, kDiscoveryPort);
+    if (!controller.m_discoveryAvailable)
+      return 41;
+
+    int result = 0;
+    if (receive) {
+      QHash<QString, int> callbacks;
+      QObject scope;
+      connect(&discovery, &Discovery::callbackRequested, &scope, [&](const QHostAddress &address, quint16 port) {
+        if (port == kReturnPort)
+          ++callbacks[address.toString()];
+      });
+      // There is no receiver window: identify is observed as a signal only.
+      QSignalSpy identified(&controller, &QuickController::showIndicator);
+      QTextStream(stdout) << kReturnPort << ' ' << pairing.code() << Qt::endl;
+      if (!QTest::qWaitFor([&] { return !pairing.peers().isEmpty(); }, 120000))
+        return 23;
+      const auto peer = pairing.peers().first();
+      if (peer.name != "first" || peer.port != kReturnPort)
+        return 24;
+      const int before = callbacks.value(peer.host);
+      if (!QTest::qWaitFor([&] { return !identified.isEmpty(); }, 30000) || identified.first().at(0) != "second" ||
+          identified.first().at(1).toInt() != 2)
+        return 45;
+      QTest::qWait(500);
+      const int total = callbacks.value(peer.host);
+      QTextStream(stderr) << "Authenticated LAN session: callbacks=" << total << " pairing=" << before
+                          << " identify=" << total - before << Qt::endl;
+      if (!total)
+        result = 46; // Both operations succeeded directly.
+      else if (!before || total <= before)
+        result = 47; // Only one phase exercised the return path.
+    } else {
+      const auto offer = readOffer().trimmed().split(' ');
+      if (offer.size() != 2 || offer.first() != QByteArray::number(kReturnPort) || offer.last().size() != 6 ||
+          !std::ranges::all_of(offer.last(), [](char c) { return c >= '0' && c <= '9'; }))
+        return 31;
+      const auto code = QString::fromLatin1(offer.last());
+      while (pairing.code() == code)
+        pairing.rotate();
+
+      QQmlApplicationEngine engine;
+      auto *window = qobject_cast<QQuickWindow *>(loadQuickWindow(engine, controller));
+      if (!window || !QTest::qWaitFor([&] { return window->isExposed(); }))
+        return 32;
+      if (!QTest::qWaitFor([&] { return pairButton(window->contentItem(), host) != nullptr; }, 24000))
+        return 42;
+      // DNS-SD may resolve after the first UDP announcement. Give it one
+      // heartbeat to deliver an invitation, but still diagnose direct-only LANs.
+      const auto hasInvitation = [&] {
+        return std::ranges::any_of(discovery.m_peers, [&](const auto &peer) {
+          return peer.host == target && peer.port == kReturnPort && peer.name == "second" &&
+                 !peer.received.challenge.isEmpty() && !peer.received.expires.hasExpired();
+        });
+      };
+      if (!QTest::qWaitFor(hasInvitation, 5000))
+        QTextStream(stderr) << "No return invitation observed before pairing" << Qt::endl;
+      auto *button = pairButton(window->contentItem(), host);
+      // Dispatch the real QML button signal without clicking a stale coordinate
+      // if the peer list has changed or the matching row is below the viewport.
+      if (!button || !QMetaObject::invokeMethod(button, "clicked"))
+        return 43;
+      auto *digits = window->findChild<QQuickItem *>("pairingCode");
+      auto *sheet = window->findChild<QObject *>("pairingSheet");
+      if (!digits || !sheet || !QTest::qWaitFor([&] { return digits->hasActiveFocus(); }))
+        return 35;
+      QSignalSpy paired(&controller, &QuickController::paired);
+      for (const char digit : offer.last()) {
+        if (!digits->hasActiveFocus() || sheet->property("host") != host || sheet->property("name") != "second" ||
+            sheet->property("port").toUInt() != kReturnPort || sheet->property("trusted").toBool())
+          return 35;
+        QTest::keyClick(window, static_cast<Qt::Key>(digit));
+      }
+      if (!QTest::qWaitFor([&] { return !paired.isEmpty() || !controller.pairingError().isEmpty(); }, 22000))
+        return 36;
+      if (paired.size() != 1 || paired.first().at(0) != "second" || paired.first().at(1) != host ||
+          !sheet->property("trusted").toBool() || pairing.peer(host).port != kReturnPort ||
+          controller.history().join(' ').contains(code))
+        return 37;
+      // A successful callback consumes the first invitation.
+      if (!QTest::qWaitFor(hasInvitation, 5000))
+        QTextStream(stderr) << "No return invitation observed before identify" << Qt::endl;
+      bool acknowledged = false;
+      connect(&pairing, &Pairing::response, &engine, [&](const Pairing::Peer &peer, const QJsonObject &reply) {
+        acknowledged = peer.host == host && peer.name == "second" && reply.value("accepted").toBool();
+      });
+      if (!pairing.request(host, {{"type", "identify"}, {"number", 2}}) ||
+          !QTest::qWaitFor([&] { return !pairing.busy(); }, 22000) || !acknowledged)
+        return 44;
+      QTextStream(stdout) << "QML discovery, pairing and authenticated identify verified" << Qt::endl;
+    }
+
+    if (controller.running() || pairing.peers().size() != 1 || !QFile::exists(Settings::tlsDir() + "/paired.json") ||
+        QFile::exists(Settings::tlsTrustedClientsDb()) || QFile::exists(Settings::tlsTrustedServersDb()))
+      return 38;
+    return result;
+  }
+
   static int lan(bool receive, const QString &host)
   {
     const QHostAddress address(host);
@@ -232,7 +399,7 @@ public:
       return pairing.peers().size() == 1 && pairing.peers().first().name == "first" ? 0 : 24;
     }
 
-    // No incoming listener and no input permission in either LAN test mode.
+    // The original manual LAN initiator does not accept incoming connections.
     QuickController controller(QCoreApplication::applicationFilePath(), endpoint, [] { return false; });
     if (!controller.m_pairing.listen(controller.localName(), pem, QHostAddress::Null, 0))
       return 25;
@@ -399,6 +566,20 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     return coreFixture(QString::fromLatin1(argv[1]));
   }
+#ifndef Q_OS_WIN
+  if (argc == 3 &&
+      (qstrcmp(argv[1], "--lan-return-receiver") == 0 || qstrcmp(argv[1], "--lan-return-initiator") == 0)) {
+    QTemporaryDir profile;
+    if (!profile.isValid() || !qputenv("QT_QPA_PLATFORM", "offscreen") || !qputenv("QT_QUICK_BACKEND", "software") ||
+        !qputenv("XDG_CONFIG_HOME", profile.path().toUtf8()) || !qputenv("XDG_STATE_HOME", profile.path().toUtf8()) ||
+        !qputenv("XDG_CACHE_HOME", profile.path().toUtf8()))
+      return 20;
+    QApplication app(argc, argv);
+    return QuickSessionTests::lanReturn(
+        qstrcmp(argv[1], "--lan-return-receiver") == 0, QString::fromLatin1(argv[2]), profile
+    );
+  }
+#endif
   QApplication app(argc, argv);
 #ifndef Q_OS_WIN
   if (argc == 3 && (qstrcmp(argv[1], "--lan-receiver") == 0 || qstrcmp(argv[1], "--lan-initiator") == 0))

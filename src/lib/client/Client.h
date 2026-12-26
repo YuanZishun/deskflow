@@ -111,7 +111,7 @@ public:
   the client is trying to connect or is already connected.
   */
   void connect(size_t addressIndex = 0);
-  void setServerAddress(const NetworkAddress &address);
+  void setServerAddress(const NetworkAddress &address, quint16 verifiedFallbackPort = 0);
 
   //! Disconnect
   /*!
@@ -237,6 +237,7 @@ private:
   std::string m_dataClipboard[kClipboardEnd];
   IEventQueue *m_events = nullptr;
   bool m_useSecureNetwork = false;
+  bool m_localInputFallback = false;
   bool m_enableClipboard = true;
   bool m_relativeMouseMoves = false;
   bool m_hasRelativeRestorePosition = false;

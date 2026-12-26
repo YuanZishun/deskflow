@@ -76,6 +76,31 @@ void EiKeyStateTests::initTestCase()
   m_log.setFilter(LogLevel::Level::Verbose);
 }
 
+void EiKeyStateTests::loadDeviceKeymap()
+{
+  TestAppUtil appUtil;
+  EventQueue eventQueue;
+  deskflow::EiKeyState keyState(nullptr, &eventQueue);
+  QTemporaryFile file;
+  QVERIFY(file.open());
+  const QByteArray map = QByteArray(17000, ' ') + QByteArray(TestKeymap);
+  QCOMPARE(file.write(map), map.size());
+  QVERIFY(file.flush());
+  const auto size = static_cast<std::size_t>(map.size());
+  QVERIFY(keyState.init(file.handle(), size));
+  QVERIFY(!keyState.init(-1, size));
+  QVERIFY(!keyState.init(file.handle(), 0));
+  QVERIFY(!keyState.init(file.handle(), size + 1));
+  QVERIFY(!keyState.init(file.handle(), 100));
+  QCOMPARE(file.write("\0", 1), 1);
+  QVERIFY(file.flush());
+  QVERIFY(keyState.init(file.handle(), size + 1));
+  QCOMPARE(file.write("extra", 5), 5);
+  QVERIFY(file.flush());
+  QVERIFY(!keyState.init(file.handle(), size + 6));
+  QVERIFY(keyState.init(file.handle(), size));
+}
+
 void EiKeyStateTests::clearStaleModifiers_shiftDownAndNumLockOn_shiftClearedAndNumLockPreserved()
 {
   TestAppUtil appUtil;
@@ -87,7 +112,7 @@ void EiKeyStateTests::clearStaleModifiers_shiftDownAndNumLockOn_shiftClearedAndN
   const QByteArray keymapData = QByteArray::fromRawData(TestKeymap, sizeof(TestKeymap) - 1);
   QCOMPARE(keymapFile.write(keymapData), keymapData.size());
   QVERIFY(keymapFile.flush());
-  keyState.init(keymapFile.handle(), keymapFile.size());
+  QVERIFY(keyState.init(keymapFile.handle(), keymapFile.size()));
 
   keyState.updateXkbState(LeftShiftKeycode, true);
   keyState.updateXkbState(NumLockKeycode, true);
@@ -116,7 +141,7 @@ void EiKeyStateTests::updateLockedModifiers_compositorLockState_numLockFollowsCo
   const QByteArray keymapData = QByteArray::fromRawData(TestKeymap, sizeof(TestKeymap) - 1);
   QCOMPARE(keymapFile.write(keymapData), keymapData.size());
   QVERIFY(keymapFile.flush());
-  keyState.init(keymapFile.handle(), keymapFile.size());
+  QVERIFY(keyState.init(keymapFile.handle(), keymapFile.size()));
 
   keyState.updateXkbState(LeftShiftKeycode, true);
   QVERIFY((keyState.pollActiveModifiers() & KeyModifierNumLock) == 0);

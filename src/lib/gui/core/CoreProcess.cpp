@@ -9,6 +9,7 @@
 
 #include "common/ExitCodes.h"
 #include "deskflow/ipc/ControlMessage.h"
+#include "deskflow/ipc/InputFallback.h"
 #include "gui/ipc/CoreIpcClient.h"
 #include "gui/ipc/DaemonIpcClient.h"
 
@@ -32,6 +33,7 @@
 namespace deskflow::gui {
 
 using core::ipc::ControlMessage;
+using core::ipc::InputFallback;
 
 const int kRetryDelay = 1000;
 const auto kLineSplitRegex = QRegularExpression("\r|\n|\r\n");
@@ -434,11 +436,15 @@ void CoreProcess::start(std::optional<ProcessMode> processModeOption)
 
   if (processMode == ProcessMode::Desktop) {
     m_process = new QProcess(this);
-    if (m_controlEnabled && m_mode == Settings::Server) {
-      auto env = QProcessEnvironment::systemEnvironment();
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.remove(InputFallback::environment);
+    if (m_controlEnabled && m_mode == Settings::Server)
       env.insert(ControlMessage::environment, ControlMessage::version);
-      m_process->setProcessEnvironment(env);
+    if (m_controlEnabled && m_mode == Settings::Client && m_inputFallbackPort >= 1024 && InputFallback::allowed() &&
+        !m_address.isEmpty() && m_address == correctedAddress(Settings::value(Settings::Client::RemoteHost).toString())) {
+      env.insert(InputFallback::environment, QString::fromLatin1(InputFallback::encode(m_inputFallbackPort)));
     }
+    m_process->setProcessEnvironment(env);
     connect(m_process, &QProcess::finished, this, &CoreProcess::onProcessFinished, Qt::UniqueConnection);
     connect(
         m_process, &QProcess::readyReadStandardOutput, this, &CoreProcess::onProcessReadyReadStandardOutput,

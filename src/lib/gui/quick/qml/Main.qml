@@ -30,6 +30,25 @@ ApplicationWindow {
         scroll.contentItem.contentY = 0
     }
 
+    function openDebugLog() {
+        if (backend.debugLog)
+            debugLogPanel.open()
+    }
+
+    Shortcut {
+        // Qt maps Ctrl to Command on macOS.
+        sequence: "Ctrl+Shift+L"
+        context: Qt.WindowShortcut
+        autoRepeat: false
+        enabled: !!window.backend.debugLog
+        onActivated: window.openDebugLog()
+    }
+
+    DebugLogSheet {
+        id: debugLogPanel
+        log: window.backend.debugLog || null
+    }
+
     ControlFeedback {
         anchors.fill: parent
         backend: window.backend
@@ -79,6 +98,7 @@ ApplicationWindow {
                 visible: window.page === "settings" || window.page === "diagnostics"
                 backend: window.backend
                 settings: window.page === "settings"
+                onDebugRequested: window.openDebugLog()
                 onManualRequested: window.manual()
                 onNavigate: destination => window.navigate(destination)
             }
@@ -163,6 +183,7 @@ ApplicationWindow {
         objectName: "pairingSheet"
         backend: window.backend
         onConnectionRequested: window.navigate("devices")
+        onDebugRequested: window.openDebugLog()
     }
 
     function forgetPeer(peer) {

@@ -103,6 +103,22 @@ private Q_SLOTS:
       QVERIFY(!controller.pairingError().contains("123456"));
     }
     QVERIFY(!controller.preferLocalKeyboard("192.0.2.5"));
+    auto *log = qobject_cast<DebugLog *>(controller.debugLog());
+    QVERIFY(log);
+    const auto entries = log->entries();
+    QVERIFY(!entries.isEmpty());
+    QVERIFY(std::ranges::any_of(entries, [](const QVariant &item) {
+      const auto row = item.toMap();
+      return row["category"] == "pairing" && row["level"] == "error";
+    }));
+    for (const auto &item : entries) {
+      const auto text = item.toMap().value("message").toString();
+      QVERIFY(!text.contains("123456"));
+      QVERIFY(!text.contains("not a host"));
+    }
+    log->clear();
+    QVERIFY(log->entries().isEmpty());
+    QVERIFY(!controller.history().isEmpty());
   }
 
   void window()

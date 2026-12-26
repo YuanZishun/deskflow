@@ -109,6 +109,65 @@ ColumnLayout {
         onManualRequested: page.manualRequested()
     }
 
+    Rectangle {
+        id: reminder
+        objectName: "connectionReminder"
+        readonly property string firewall: page.backend.firewallHint || ""
+        readonly property string keyboard: page.backend.keyboardHint || ""
+        readonly property color amber: Theme.dark ? "#ffce78" : "#955200"
+        visible: !!firewall || !!keyboard
+        Layout.fillWidth: true
+        Layout.topMargin: -10
+        implicitHeight: reminderBody.implicitHeight + 24
+        color: Qt.alpha(amber, Theme.dark ? 0.09 : 0.055)
+        border.color: Qt.alpha(amber, 0.2)
+        radius: 14
+
+        ColumnLayout {
+            id: reminderBody
+            x: 16
+            y: 12
+            width: parent.width - 32
+            spacing: 6
+            RowLayout {
+                Layout.fillWidth: true
+                DfText {
+                    Layout.fillWidth: true
+                    font.weight: Font.DemiBold
+                    color: reminder.amber
+                    text: !reminder.firewall ? qsTr("键盘提醒")
+                        : !reminder.keyboard ? qsTr("防火墙提醒") : qsTr("防火墙和键盘提醒")
+                }
+                DfButton {
+                    objectName: "diagnoseReminder"
+                    compact: true
+                    kind: "link"
+                    glyph: "pulse"
+                    text: qsTr("连接诊断")
+                    onClicked: page.navigate("diagnostics")
+                }
+            }
+            DfText {
+                objectName: "deviceFirewallHint"
+                Layout.fillWidth: true
+                visible: !!text
+                wrapMode: Text.Wrap
+                font.pixelSize: 13
+                lineHeight: 1.3
+                text: reminder.firewall
+            }
+            DfText {
+                objectName: "deviceKeyboardHint"
+                Layout.fillWidth: true
+                visible: !!text
+                wrapMode: Text.Wrap
+                font.pixelSize: 13
+                lineHeight: 1.3
+                text: reminder.keyboard
+            }
+        }
+    }
+
     DfText {
         visible: !page.discover && page.backend.connected && !page.backend.canSwitchControl
         Layout.fillWidth: true
@@ -178,7 +237,7 @@ ColumnLayout {
                 const known = page.hasPaired ? qsTr("已配对的电脑请到「我的设备」查看或重新连接。\n") : ""
                 if (page.backend.running && !page.backend.server)
                     return known + qsTr("如需连接其他电脑，请先断开当前连接。")
-                return known + qsTr("请确认两台电脑在同一网段，且对方已在「偏好设置」中开启「允许被发现」。\n也可选择「手动连接」，输入对方的 IP 地址或主机名。")
+                return known + qsTr("请确认两端在同一网段并开启「允许被发现」。找不到对方时，先试「手动连接」，输入对方的局域网 IP。\n访客网络或 AP 隔离可能阻止互访。DeskLink 无云中继，若设备互相隔离，请换到允许互访的局域网。")
             }
         }
         DfButton {

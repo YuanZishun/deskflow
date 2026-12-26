@@ -3,6 +3,9 @@
 
 add_library(quick_ui STATIC
   QuickWindow.cpp QuickWindow.h
+  FirewallCheck.cpp FirewallCheck.h KeyboardCheck.cpp KeyboardCheck.h
+  FirewallCheck.cpp FirewallCheck.h KeyboardCheck.cpp KeyboardCheck.h
+  DebugLog.cpp DebugLog.h InputLink.cpp InputLink.h
   QuickController.cpp QuickController.h
   Discovery.cpp Discovery.h LocalServices.cpp LocalServices.h
   ScreenLayoutModel.cpp ScreenLayoutModel.h

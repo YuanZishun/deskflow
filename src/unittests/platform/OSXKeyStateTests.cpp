@@ -9,11 +9,83 @@
 #include "OSXKeyStateTests.h"
 
 #include "base/EventQueue.h"
+#include "base/ILogOutputter.h"
 
 #include <QLineEdit>
 #include <QScopeGuard>
 
 namespace {
+// A synthetic UC table for each layout, independent of the user's input source.
+class LayoutKeys final : public OSXKeyState
+{
+public:
+  explicit LayoutKeys(IEventQueue *queue) : OSXKeyState(queue, {"en"}, false)
+  {
+  }
+  bool missing = false;
+  bool shortData = false;
+  bool preferAscii = false;
+  bool asciiAvailable = true;
+  mutable int asciiRequests = 0;
+
+  Layout copyLayout(bool ascii) const override
+  {
+    if (ascii)
+      ++asciiRequests;
+    Layout result;
+    if (ascii ? !asciiAvailable : missing)
+      return result;
+    struct Table
+    {
+      UCKeyboardLayout layout;
+      alignas(4) UCKeyModifiersToTableNum modifiers;
+      alignas(4) UCKeyToCharTableIndex index;
+      alignas(4) UCKeyOutput keys[128];
+    } table{};
+    table.layout.keyLayoutHeaderFormat = kUCKeyLayoutHeaderFormat;
+    table.layout.keyLayoutDataVersion = 0x0100;
+    table.layout.keyboardTypeCount = 1;
+    table.layout.keyboardTypeList[0].keyModifiersToTableNumOffset = offsetof(Table, modifiers);
+    table.layout.keyboardTypeList[0].keyToCharTableIndexOffset = offsetof(Table, index);
+    table.modifiers.keyModifiersToTableNumFormat = kUCKeyModifiersToTableNumFormat;
+    table.modifiers.modifiersCount = 1;
+    table.index.keyToCharTableIndexFormat = kUCKeyToCharTableIndexFormat;
+    table.index.keyToCharTableSize = 128;
+    table.index.keyToCharTableCount = 1;
+    table.index.keyToCharTableOffsets[0] = offsetof(Table, keys);
+    table.keys[kVK_ANSI_A] = ascii ? 'a' : 'q';
+    result.preferAscii = !ascii && preferAscii;
+    result.data.reset(CFDataCreate(
+        kCFAllocatorDefault, reinterpret_cast<const UInt8 *>(&table), !ascii && shortData ? 1 : sizeof(table)
+    ));
+    return result;
+  }
+};
+
+class LayoutLog final : public ILogOutputter
+{
+public:
+  int fallbacks = 0;
+  int unavailable = 0;
+  int recovered = 0;
+  void open(const QString &) override
+  {
+  }
+  void close() override
+  {
+  }
+  bool write(LogLevel::Level, const QString &message) override
+  {
+    if (message.contains("macOS keyboard using ASCII fallback layout"))
+      ++fallbacks;
+    if (message.contains("macOS keyboard layout data unavailable"))
+      ++unavailable;
+    if (message.contains("macOS keyboard layout translation recovered"))
+      ++recovered;
+    return false;
+  }
+};
+
 // Capture the final HID/Quartz output without posting to the active desktop.
 // Keep the production KeyMap, KeyState, modifier logic and payload construction.
 class RecordingKeys final : public OSXKeyState
@@ -134,6 +206,71 @@ void OSXKeyStateTests::readUnavailable()
   keys.held = {1, 8, 9, 57, 61, 128};
   keys.pollPressedKeys(pressed);
   QVERIFY(pressed == keys.held);
+}
+
+void OSXKeyStateTests::layoutFallback()
+{
+  EventQueue queue;
+  LayoutKeys state(&queue);
+  LayoutLog log;
+  const auto level = m_log.getFilter();
+  m_log.insert(&log);
+  m_log.setFilter(LogLevel::Level::Info);
+  const auto reset = qScopeGuard([&] {
+    m_log.remove(&log);
+    m_log.setFilter(level);
+  });
+
+  // This event is never posted to Quartz or any application.
+  const auto event = CGEventCreate(nullptr);
+  QVERIFY(event);
+  const auto release = qScopeGuard([event] { CFRelease(event); });
+  CGEventSetType(event, kCGEventKeyDown);
+  CGEventSetFlags(event, 0);
+  CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, kVK_ANSI_A);
+  OSXKeyState::KeyIDs ids;
+  KeyModifierMask mask = 0;
+  const auto map = [&] { return state.mapKeyFromEvent(ids, &mask, event); };
+  QVERIFY(!state.mapKeyFromEvent(ids, nullptr, nullptr));
+  const auto button = map();
+  QVERIFY(button);
+  QVERIFY(ids == OSXKeyState::KeyIDs{'q'});
+  QCOMPARE(state.asciiRequests, 0);
+
+  state.missing = true;
+  QCOMPARE(map(), button);
+  QVERIFY(ids == OSXKeyState::KeyIDs{'a'});
+  state.missing = false;
+  state.shortData = true;
+  QCOMPARE(state.mapKeyFromEvent(ids, nullptr, event), button);
+  QVERIFY(ids == OSXKeyState::KeyIDs{'a'});
+  state.shortData = false;
+  state.preferAscii = true;
+  QCOMPARE(map(), button);
+  QVERIFY(ids == OSXKeyState::KeyIDs{'a'});
+  QCOMPARE(log.fallbacks, 1);
+
+  state.asciiAvailable = false;
+  QCOMPARE(map(), button);
+  QVERIFY(ids == OSXKeyState::KeyIDs{'q'});
+  state.missing = true;
+  QVERIFY(!map());
+  QVERIFY(!map());
+  QVERIFY(ids.empty());
+  QCOMPARE(log.unavailable, 1);
+  CGEventSetType(event, kCGEventKeyUp);
+  QCOMPARE(map(), button);
+  CGEventSetType(event, kCGEventKeyDown);
+  CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, kVK_RightArrow);
+  QVERIFY(map());
+  QVERIFY(ids == OSXKeyState::KeyIDs{kKeyRight});
+  QCOMPARE(log.recovered, 0);
+  state.missing = false;
+  state.preferAscii = false;
+  CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, kVK_ANSI_A);
+  QCOMPARE(map(), button);
+  QCOMPARE(map(), button);
+  QCOMPARE(log.recovered, 1);
 }
 
 void OSXKeyStateTests::mappedModifiers()

@@ -12,7 +12,9 @@ create_test(
 )
 
 if(BUILD_QUICK_UI)
-  foreach(test QuickControllerTests QuickCoreTests QuickSessionTests DiscoveryTests WorkspacesTests QuickPairingUiTests
+  foreach(test FirewallCheckTests KeyboardCheckTests InputLinkTests SecureStreamTests DebugLogTests QuickDebugUiTests
+               QuickControllerTests QuickCoreTests QuickSessionTests DiscoveryTests WorkspacesTests
+               QuickPairingUiTests
                PairingTests TransfersTests ClipboardPolicyTests ScreenLayoutTests ShortcutsTests)
     set(extra_libs)
     set(source "${test}.cpp")

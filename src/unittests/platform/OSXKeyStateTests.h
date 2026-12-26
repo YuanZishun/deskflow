@@ -17,6 +17,7 @@ private Q_SLOTS:
   void initTestCase();
   void accessPreflight();
   void readUnavailable();
+  void layoutFallback();
   void mappedModifiers();
   void mappedCharacter();
   void quartzFallback();

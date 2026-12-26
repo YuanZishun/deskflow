@@ -83,9 +83,11 @@ Client::~Client()
   delete m_socketFactory;
 }
 
-void Client::setServerAddress(const NetworkAddress &address)
+void Client::setServerAddress(const NetworkAddress &address, quint16 verifiedFallbackPort)
 {
   m_serverAddress = address;
+  m_localInputFallback = m_useSecureNetwork && verifiedFallbackPort >= 1024 &&
+                         address.getPort() == verifiedFallbackPort && address.getHostname() == "127.0.0.1";
 }
 
 void Client::connect(size_t addressIndex)
@@ -120,7 +122,8 @@ void Client::connect(size_t addressIndex)
 
     // create the socket
     IDataSocket *socket = m_socketFactory->create(ARCH->getAddrFamily(m_serverAddress.getAddress()), securityLevel);
-    bindNetworkInterface(socket);
+    if (!m_localInputFallback)
+      bindNetworkInterface(socket);
 
     // filter socket messages, including a packetizing filter
     m_stream = new PacketStreamFilter(m_events, socket, true);
@@ -501,7 +504,9 @@ bool Client::setupComputer(int16_t protocolMinor)
 void Client::setupTimer()
 {
   assert(m_timer == nullptr);
-  m_timer = m_events->newOneShotTimer(2.0, nullptr);
+  // The dedicated loopback listener waits for the authenticated LAN return
+  // channel before it can forward the core handshake.
+  m_timer = m_events->newOneShotTimer(m_localInputFallback ? 25.0 : 2.0, nullptr);
   m_events->addHandler(EventTypes::Timer, m_timer, [this](const auto &) { handleConnectTimeout(); });
 }
 

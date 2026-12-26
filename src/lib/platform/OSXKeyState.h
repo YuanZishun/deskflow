@@ -93,6 +93,12 @@ protected:
   void fakeKey(const Keystroke &keystroke) override;
 
   // Keep the native I/O boundary separate from mapping and event construction.
+  struct Layout
+  {
+    std::unique_ptr<const __CFData, CFDeallocator> data{nullptr, CFRelease};
+    bool preferAscii = false;
+  };
+  virtual Layout copyLayout(bool ascii) const;
   virtual void readKeys(::KeyMap &keys) const;
   virtual kern_return_t postHIDEvent(uint32_t type, const NXEventData &event, uint32_t flags);
   virtual void postCGEvent(CGEventRef event);
@@ -161,6 +167,10 @@ private:
 
   VirtualKeyMap m_virtualKeyMap;
   mutable uint32_t m_deadKeyState;
+  mutable bool m_usingAscii = false;
+  mutable bool m_reportedFallback = false;
+  mutable bool m_reportedMissingLayout = false;
+  mutable bool m_reportedTranslationFailure = false;
   AutoCFArray m_groups{nullptr, CFRelease};
   GroupMap m_groupMap;
   bool m_shiftPressed;

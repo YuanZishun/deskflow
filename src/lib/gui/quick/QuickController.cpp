@@ -6,6 +6,7 @@
 
 #include "QuickController.h"
 
+#include "deskflow/ipc/InputFallback.h"
 #include "gui/TlsUtility.h"
 #include "net/FingerprintDatabase.h"
 #include "net/SecureUtils.h"
@@ -17,6 +18,7 @@
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QJsonDocument>
+#include <QMetaEnum>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSslCertificate>
@@ -86,13 +88,18 @@ QuickController::QuickController(const QString &program, const QString &endpoint
     : m_core(m_config, program, endpoint),
       m_authorizeInput(authorizeInput)
 {
+  observeDiagnostics();
+  m_pairing.setCallbackRequester([this](const QHostAddress &host, quint16 port, const QByteArray &nonce) {
+    return m_discovery.requestCallback(host, port, nonce);
+  });
+  connect(&m_discovery, &Discovery::callbackRequested, &m_pairing, &Pairing::respondToCallback);
   m_core.enableDesktopControl();
   connect(&m_core, &CoreProcess::controlChannelRejected, this, [this] {
-    fail(tr("本地 IPC 身份校验失败，请停止共享并检查是否有其他核心进程。"));
+    fail(tr("本地 IPC 身份校验失败，请停止共享并检查是否有其他核心进程。"), "ipc");
   });
   connect(&m_core, &CoreProcess::controlAvailableChanged, this, &QuickController::changed);
   connect(&m_core, &CoreProcess::controlFailed, this, [this] {
-    fail(tr("操作未执行，请检查目标是否在线、锁屏状态和快捷键设置。"));
+    fail(tr("操作未执行，请检查目标是否在线、锁屏状态和快捷键设置。"), "ipc");
   });
   connect(&m_core, &CoreProcess::controlTargetChanged, this, [this](const QString &target) {
     if (m_controlTarget == target)
@@ -120,7 +127,7 @@ QuickController::QuickController(const QString &program, const QString &endpoint
       Q_EMIT peerConnectionResult(std::exchange(m_roleHost, QString()), false, message);
     if (m_transferRequest)
       m_transfers.failed(*std::exchange(m_transferRequest, std::nullopt), message);
-    fail(message);
+    fail(message, {}); // Pairing emits a separate sanitized diagnostic.
     identifyNext();
   });
   connect(&m_pairing, &Pairing::paired, this, [this](const QString &name, const QString &address) {
@@ -137,11 +144,11 @@ QuickController::QuickController(const QString &program, const QString &endpoint
     bool accepted = response.value("accepted").toBool();
     if (!accepted) {
       if (!role.isEmpty() && role == "server")
-        fail(tr("对方未能切换到被控模式。如果对方正在共享键鼠，请选用对方的键鼠，或先停止共享。"));
+        fail(tr("对方未能切换到被控模式。如果对方正在共享键鼠，请选用对方的键鼠，或先停止共享。"), "pairing");
       else
-        fail(tr("对方未能执行请求，请检查对方的权限、端口和当前连接。"));
+        fail(tr("对方未能执行请求，请检查对方的权限、端口和当前连接。"), "pairing");
     } else if (!role.isEmpty()) {
-      accepted = activatePeer(peer, role == "server");
+      accepted = activatePeer(peer, role == "server", response.value("inputFallback").toInt() == 1);
       if (!accepted && m_error.isEmpty())
         fail(tr("本机核心未启动，请检查连接诊断。"));
     }
@@ -168,6 +175,16 @@ QuickController::QuickController(const QString &program, const QString &endpoint
   m_core.setMode(Settings::value(Settings::Core::CoreMode).value<Settings::CoreMode>());
   connect(&m_core, &CoreProcess::processStateChanged, this, [this](ProcessState state) {
     m_workspaces.setRunning(running());
+    if (state == ProcessState::Starting || state == ProcessState::Started) {
+      m_keyboard.refresh(true, server());
+      if (m_initialized && state == ProcessState::Started)
+        refreshFirewall();
+    }
+    if (state == ProcessState::Stopped) {
+      m_keyboard.reset();
+      if (m_initialized && !m_shutdown)
+        refreshFirewall();
+    }
     if (state != ProcessState::Started) {
       m_controlTarget.clear();
       m_clients.clear();
@@ -175,8 +192,14 @@ QuickController::QuickController(const QString &program, const QString &endpoint
       m_peerFingerprint.clear();
     }
     if (state == ProcessState::Stopped) {
+      // Explicit stop has already revoked all grants. During a layout
+      // restart, close transports but retain grants for this session.
+      if (m_stopping)
+        m_inputLink.closeStreams();
+      else
+        m_inputLink.stop();
       if (!m_stopping && m_error.isEmpty())
-        fail(tr("核心进程意外退出，请检查权限和连接配置。"));
+        fail(tr("核心进程意外退出，请检查权限和连接配置。"), "core");
       m_stopping = false;
     }
     record(status());
@@ -199,21 +222,21 @@ QuickController::QuickController(const QString &program, const QString &endpoint
     );
   });
   connect(&m_core, &CoreProcess::daemonIpcClientConnectionFailed, this, [this] {
-    fail(tr("无法连接系统服务，请检查 Deskflow 服务是否已启动。"));
+    fail(tr("无法连接系统服务，请检查 Deskflow 服务是否已启动。"), "ipc");
   });
   connect(&m_core, &CoreProcess::connectionRefused, this, [this](ConnectionRefusal reason) {
     switch (reason) {
     case ConnectionRefusal::AlreadyConnected:
-      fail(tr("设备名称重复，请修改本机名称后重试。"));
+      fail(tr("设备名称重复，请修改本机名称后重试。"), "core");
       break;
     case ConnectionRefusal::UnknownClient:
-      fail(tr("主机尚未登记本机，请将本机加入屏幕排列。"));
+      fail(tr("主机尚未登记本机，请将本机加入屏幕排列。"), "core");
       break;
     case ConnectionRefusal::IncompatibleVersion:
-      fail(tr("协议版本不兼容，请检查两台电脑的 Deskflow 版本。"));
+      fail(tr("协议版本不兼容，请检查两台电脑的 Deskflow 版本。"), "core");
       break;
     case ConnectionRefusal::ProtocolError:
-      fail(tr("连接协议错误，请检查目标地址和端口。"));
+      fail(tr("连接协议错误，请检查目标地址和端口。"), "core");
       break;
     }
   });
@@ -223,11 +246,11 @@ QuickController::QuickController(const QString &program, const QString &endpoint
   });
   connect(&m_core, &CoreProcess::logLine, this, [this](const QString &line) {
     if (line.contains("cannot listen for clients", Qt::CaseInsensitive))
-      fail(tr("监听失败，请检查本机地址和端口占用。"));
+      fail(tr("监听失败，请检查本机地址和端口占用。"), "core");
     else if (line.contains("could not resolve address", Qt::CaseInsensitive))
-      fail(tr("无法解析主机名，请检查地址或直接输入 IP。"));
+      fail(tr("无法解析主机名，请检查地址或直接输入 IP。"), "core");
     else if (line.contains("failed to connect", Qt::CaseInsensitive) && m_error.isEmpty())
-      fail(tr("未能连接目标，请检查网络和对方的共享状态。"));
+      fail(tr("未能连接目标，请检查网络和对方的共享状态。"), "core");
   });
   connect(&m_core, &CoreProcess::peerFingerprint, this, &QuickController::onFingerprint);
   connect(&m_core, &CoreProcess::unrecognisedClient, this, [this](const QString &name) {
@@ -244,6 +267,7 @@ QuickController::QuickController(const QString &program, const QString &endpoint
   connect(&m_monitor, &NetworkMonitor::ipAddressesChanged, this, &QuickController::updateDiscovery);
   connect(&m_discovery, &Discovery::changed, this, &QuickController::changed);
   connect(&m_discovery, &Discovery::error, this, [this](const QString &message) {
+    m_debugLog.append("discovery", tr("局域网组播不可用，请检查网络接口及 UDP 24801。"), "warning");
     record(tr("局域网发现不可用 · %1").arg(message));
   });
 }
@@ -253,20 +277,112 @@ QuickController::~QuickController()
   shutdown();
 }
 
+void QuickController::observeDiagnostics()
+{
+  connect(&m_firewall, &FirewallCheck::changed, this, [this] {
+    m_debugLog.append("system", firewallStatus());
+    if (!m_firewall.hint().isEmpty())
+      m_debugLog.append("system", m_firewall.hint(), "warning");
+    Q_EMIT checksChanged();
+  });
+  connect(&m_keyboard, &KeyboardCheck::changed, this, [this] {
+    m_debugLog.append("core", keyboardStatus());
+    if (!keyboardHint().isEmpty())
+      m_debugLog.append("core", keyboardHint(), "warning");
+    Q_EMIT checksChanged();
+  });
+  connect(&m_core, &CoreProcess::logLine, &m_keyboard, &KeyboardCheck::coreLine);
+  connect(&m_pairing, &Pairing::endpointUnreachable, this, [this](quint16 port) {
+    m_unreachablePort = port;
+    Q_EMIT checksChanged();
+  });
+  const auto clearRemoteWarning = [this] {
+    if (m_unreachablePort) {
+      m_unreachablePort = 0;
+      Q_EMIT checksChanged();
+    }
+  };
+  connect(&m_pairing, &Pairing::paired, this, clearRemoteWarning);
+  connect(&m_pairing, &Pairing::authenticated, this, clearRemoteWarning);
+  connect(&m_pairing, &Pairing::response, this, clearRemoteWarning);
+  connect(&m_pairing, &Pairing::inputOpened, this, clearRemoteWarning);
+  connect(&m_core, &CoreProcess::connectionStateChanged, this, [clearRemoteWarning](ConnectionState state) {
+    if (state == ConnectionState::Connected)
+      clearRemoteWarning();
+  });
+  // Deliberately separate from history(), which includes peer names.
+  connect(&m_pairing, &Pairing::diagnostic, this, [this](const QString &level, const QString &text) {
+    m_debugLog.append("pairing", text, level);
+  });
+  connect(&m_core, &CoreProcess::logLine, &m_debugLog, &DebugLog::coreLine);
+  connect(&m_core, &CoreProcess::processStateChanged, this, [this](ProcessState state) {
+    m_debugLog.append(
+        "core", tr("%1进程 · %2")
+                    .arg(
+                        server() ? tr("服务端") : tr("客户端"),
+                        QString::fromLatin1(QMetaEnum::fromType<ProcessState>().valueToKey(int(state)))
+                    )
+    );
+  });
+  connect(&m_core, &CoreProcess::connectionStateChanged, this, [this](ConnectionState state) {
+    m_debugLog.append(
+        "core",
+        tr("键鼠连接 · %1").arg(QString::fromLatin1(QMetaEnum::fromType<ConnectionState>().valueToKey(int(state))))
+    );
+  });
+  connect(&m_core, &CoreProcess::secureSocket, this, [this](bool enabled) {
+    m_debugLog.append("core", enabled ? tr("键鼠 TLS 已启用。") : tr("未建立安全连接。"), enabled ? "info" : "warning");
+  });
+  connect(&m_core, &CoreProcess::connectedClientsChanged, this, [this](const QStringList &clients) {
+    m_debugLog.append("core", tr("在线客户端数量 · %1").arg(clients.size()));
+  });
+  connect(&m_core, &CoreProcess::controlAvailableChanged, this, [this] {
+    m_debugLog.append("ipc", m_core.canControl() ? tr("控制通道可用。") : tr("控制通道已关闭。"));
+  });
+  connect(&m_core, &CoreProcess::retryIn, this, [this](int seconds) {
+    if (running() && !connected())
+      m_debugLog.append("core", tr("将在 %1 秒后重试。").arg(seconds), "warning");
+  });
+  connect(&m_discovery, &Discovery::changed, this, [this] {
+    m_debugLog.append("discovery", tr("发现列表更新 · %1 台设备。").arg(m_discovery.nearby().size()));
+  });
+  connect(&m_transfers, &Transfers::changed, this, [this, last = QString()]() mutable {
+    // Transfers::status() only reports a phase. Never log the transfer
+    // title, path, peer, payload, byte count or forwarded error string.
+    const auto failed = !m_transfers.error().isEmpty();
+    const auto phase = failed ? tr("投送失败，请检查连接与接收权限。") : m_transfers.status();
+    if (phase != last && !phase.isEmpty())
+      m_debugLog.append("transfer", phase, failed ? "error" : "info");
+    last = phase;
+  });
+}
+
 void QuickController::initialize()
 {
   if (m_shutdown || m_initialized)
     return;
   m_initialized = true;
+  m_debugLog.append("system", tr("DeskLink 已启动。仅保留本次运行的诊断摘要。"));
 #ifdef Q_OS_MACOS
   m_permissionStatus = macInputPermissionStatus();
+  m_inputCheck.setInterval(3000);
+  connect(&m_inputCheck, &QTimer::timeout, this, [this] {
+    if (running() && server())
+      m_keyboard.refresh(true, true);
+  });
+  m_inputCheck.start();
+#endif
+  m_keyboard.refresh(running(), server());
   connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-    if (state == Qt::ApplicationActive) {
+    if (state == Qt::ApplicationActive && !m_shutdown) {
+#ifdef Q_OS_MACOS
       m_permissionStatus = macInputPermissionStatus();
+#endif
+      m_keyboard.refresh(running(), server());
+      refreshFirewall();
       Q_EMIT changed();
     }
   });
-#endif
   m_workspaces.monitorScreens();
   configurePairing();
   m_monitor.startMonitoring();
@@ -277,9 +393,11 @@ void QuickController::shutdown()
   if (m_shutdown)
     return;
   m_shutdown = true;
+  m_inputCheck.stop();
   m_monitor.stopMonitoring();
   m_discovery.stop();
   m_transfers.cancel();
+  m_inputLink.stop();
   m_pairing.stop();
   m_stopping = true;
   m_core.cleanup();
@@ -380,8 +498,12 @@ bool QuickController::validAddress(const QString &address)
   return true;
 }
 
-bool QuickController::fail(const QString &message)
+bool QuickController::fail(const QString &message, const QString &category)
 {
+  // Only static application-authored errors belong in the export. Callers
+  // forwarding another subsystem's text must pass an empty category.
+  if (!category.isEmpty())
+    m_debugLog.append(category, message, "error");
   m_error = message;
   record(message);
   return false;
@@ -417,7 +539,8 @@ bool QuickController::prepare(Settings::CoreMode mode)
   if (!ensureCertificate() || fingerprint().isEmpty())
     return fail(tr("本机证书不可用，请在经典界面检查证书设置。"));
   if (!m_authorizeInput())
-    return fail(tr("请在系统设置的「隐私与安全性 → 辅助功能」中允许 Deskflow，然后重试。"));
+    return fail(tr("请在系统设置的「隐私与安全性 → 辅助功能」中允许 DeskLink，然后重试。"));
+  m_inputLink.stop();
   m_core.setMode(mode);
   m_error.clear();
   m_rejected.clear();
@@ -463,6 +586,7 @@ void QuickController::stop()
   if (!running() || m_core.processState() == ProcessState::Stopping)
     return;
   m_stopping = true;
+  m_inputLink.stop();
   m_core.stop();
 }
 
@@ -477,7 +601,7 @@ void QuickController::onFingerprint(const QString &text)
   if (!m_core.isStarted() || !m_peerFingerprint.isEmpty() || m_rejected.contains(text))
     return;
   if (!sha256.match(text).hasMatch()) {
-    fail(tr("收到无效的设备指纹。"));
+    fail(tr("收到无效的设备指纹。"), "core");
     return;
   }
   FingerprintDatabase db;
@@ -498,11 +622,11 @@ void QuickController::trustPeer(bool accepted)
     m_rejected.append(text);
     if (!server())
       stop();
-    fail(tr("未信任该设备。"));
+    fail(tr("未信任该设备。"), "core");
     return;
   }
   if (!addPin(trustPath(), {QCryptographicHash::Sha256, QByteArray::fromHex(text.toLatin1())})) {
-    fail(tr("无法写入设备信任库。"));
+    fail(tr("无法写入设备信任库。"), "core");
     return;
   }
   m_error.clear();
@@ -624,7 +748,7 @@ void QuickController::configurePairing()
   if (!TlsUtility::isEnabled() || !Settings::value(Settings::Security::CheckPeers).toBool() || !ensureCertificate() ||
       !QDir().mkpath(Settings::tlsDir())) {
     m_pairing.stop();
-    fail(tr("设备码不可用，请检查 TLS、对端指纹验证和本机证书。"));
+    fail(tr("设备码不可用，请检查 TLS、对端指纹验证和本机证书。"), "pairing");
   } else {
     m_pairing.listen(localName(), path, visibleToPeers() ? QHostAddress::AnyIPv4 : QHostAddress::Null);
   }
@@ -634,6 +758,9 @@ void QuickController::configurePairing()
 void QuickController::updateDiscovery()
 {
   m_discoveryAvailable = m_discovery.start(localName(), m_pairing.port());
+  if (m_initialized && !m_shutdown)
+    refreshFirewall();
+  m_debugLog.append("discovery", networkStatus(), m_discoveryAvailable ? "info" : "warning");
   Q_EMIT changed();
 }
 
@@ -653,6 +780,10 @@ bool QuickController::visibleToPeers() const
 
 void QuickController::setVisibleToPeers(bool value)
 {
+  if (m_inputLink.active()) {
+    fail(tr("正在使用备用键鼠通道，请先断开连接再修改可见性。"), "core");
+    return;
+  }
   if (m_transfers.active() || pairing()) {
     fail(tr("请等待当前请求结束。"));
     return;
@@ -663,6 +794,7 @@ void QuickController::setVisibleToPeers(bool value)
 
 void QuickController::rescan()
 {
+  m_debugLog.append("discovery", tr("重新扫描局域网。"));
   if (!m_discoveryAvailable)
     updateDiscovery();
   else
@@ -692,7 +824,7 @@ bool QuickController::sendClipboard(const QString &name, const QString &format)
   for (const auto &peer : m_pairing.peers()) {
     if (peer.name == name) {
       if (!m_clipboard.sendCurrent(name, format, peer.host, m_transfers))
-        return fail(m_clipboard.error());
+        return fail(m_clipboard.error(), {});
       return true;
     }
   }
@@ -734,6 +866,19 @@ void QuickController::forgetPeer(const QString &address)
   }
 }
 
+bool QuickController::inputFallbackAvailable(bool serve) const
+{
+  if (!core::ipc::InputFallback::allowed())
+    return false;
+  if (!serve)
+    return true;
+  const auto bind = Settings::value(Settings::Core::Interface).toString().trimmed();
+  const QHostAddress address(bind);
+  const auto port = Settings::value(Settings::Core::Port).toUInt();
+  return !m_config.useExternalConfig() && port > 0 && port <= 65535 &&
+         (bind.isEmpty() || address == QHostAddress::AnyIPv4 || address == QHostAddress::LocalHost);
+}
+
 bool QuickController::connectPeer(const QString &address, bool localKeyboard)
 {
   m_pairingError.clear();
@@ -742,22 +887,25 @@ bool QuickController::connectPeer(const QString &address, bool localKeyboard)
   if (!running() && !prepare(localKeyboard ? Settings::Server : Settings::Client))
     return false;
   m_pairingStatus.clear();
+  m_debugLog.append("pairing", localKeyboard ? tr("请求共享本机键鼠。") : tr("请求使用对方键鼠。"));
   m_roleHost = address;
   m_requestedRole = localKeyboard ? "server" : "client";
   return m_pairing.request(
-      address,
-      {{"type", "connect"}, {"localKeyboard", localKeyboard}, {"port", Settings::value(Settings::Core::Port).toInt()}}
+      address, {{"type", "connect"},
+                {"localKeyboard", localKeyboard},
+                {"inputFallback", inputFallbackAvailable(localKeyboard) ? 1 : 0},
+                {"port", Settings::value(Settings::Core::Port).toInt()}}
   );
 }
 
-bool QuickController::activatePeer(const Pairing::Peer &peer, bool localKeyboard)
+bool QuickController::activatePeer(const Pairing::Peer &peer, bool localKeyboard, bool inputFallback)
 {
   const bool extending = localKeyboard && server() && m_core.isStarted();
   if (!extending && !prepare(localKeyboard ? Settings::Server : Settings::Client))
     return false;
   if (!TlsUtility::isEnabled() || !Settings::value(Settings::Security::CheckPeers).toBool() ||
       peer.certificate.isEmpty() || peer.name == localName())
-    return fail(tr("设备身份无效，请重新配对。"));
+    return fail(tr("设备身份无效，请重新配对。"), "pairing");
 
   bool modified = false;
   if (localKeyboard && !m_config.useExternalConfig() && !m_config.computerExists(peer.name)) {
@@ -769,7 +917,7 @@ bool QuickController::activatePeer(const Pairing::Peer &peer, bool localKeyboard
   // Only the exact leaf from the mutually authenticated role request is admitted.
   const Fingerprint pin{QCryptographicHash::Sha256, peer.fingerprint()};
   if (!addPin(trustPath(), pin))
-    return fail(tr("无法保存已验证的设备指纹。"));
+    return fail(tr("无法保存已验证的设备指纹。"), "pairing");
   if (localKeyboard && !m_config.useExternalConfig()) {
     m_config.commit();
     Settings::proxy().sync();
@@ -777,7 +925,11 @@ bool QuickController::activatePeer(const Pairing::Peer &peer, bool localKeyboard
   } else if (!localKeyboard) {
     Settings::setValue(Settings::Client::RemoteHost, peer.host);
     m_core.setAddress(peer.host);
+    if (inputFallback)
+      m_core.setInputFallbackPort(m_inputLink.listen(peer));
   }
+  if (inputFallback && localKeyboard && inputFallbackAvailable(true))
+    m_inputLink.allowClient(peer);
   if (extending) {
     if (modified)
       applyConfig();
@@ -795,9 +947,27 @@ void QuickController::onRequest(const Pairing::Peer &peer, SecureChannel *channe
   }
 
   bool accepted = false;
-  if (type == "connect" && message.value("localKeyboard").isBool() &&
-      message.value("port").toInt() == Settings::value(Settings::Core::Port).toInt()) {
-    accepted = activatePeer(peer, !message.value("localKeyboard").toBool());
+  bool inputFallback = false;
+  if (type == "input-v1") {
+    const auto state = m_core.connectionState();
+    if (server() && m_core.isStarted() && !m_stopping && inputFallbackAvailable(true) &&
+        (state == ConnectionState::Listening || state == ConnectionState::Connected) &&
+        m_config.computerExists(peer.name) &&
+        m_inputLink.accept(peer, channel, Settings::value(Settings::Core::Port).toUInt()))
+      return;
+    m_debugLog.append("core", tr("此设备未在当前会话中获准使用备用键鼠通道。"), "warning");
+  } else if (
+      type == "connect" && message.value("localKeyboard").isBool() &&
+      message.value("port").toInt() == Settings::value(Settings::Core::Port).toInt()
+  ) {
+    const bool serve = !message.value("localKeyboard").toBool();
+    inputFallback = message.value("inputFallback").toInt() == 1 && inputFallbackAvailable(serve);
+    if (serve && !inputFallback && message.value("inputFallback").toInt() == 1)
+      m_debugLog.append("core", tr("当前服务模式、指定网卡或外部布局不支持备用通道，将只尝试直连。"), "warning");
+    accepted = activatePeer(peer, serve, inputFallback);
+    m_debugLog.append(
+        "pairing", accepted ? tr("已接受键鼠连接请求。") : tr("本机未能切换键鼠角色。"), accepted ? "info" : "error"
+    );
   } else if (type == "identify") {
     const int number = message.value("number").toInt();
     if (number >= 2 && number <= 33) {
@@ -805,7 +975,10 @@ void QuickController::onRequest(const Pairing::Peer &peer, SecureChannel *channe
       accepted = true;
     }
   }
-  channel->write(QJsonDocument(QJsonObject{{"accepted", accepted}}).toJson(QJsonDocument::Compact));
+  QJsonObject reply{{"accepted", accepted}};
+  if (inputFallback && accepted)
+    reply.insert("inputFallback", 1);
+  channel->write(QJsonDocument(reply).toJson(QJsonDocument::Compact));
   channel->close();
 }
 
@@ -828,7 +1001,7 @@ bool QuickController::switchControl(const QString &name)
   if (name == m_controlTarget)
     return true;
   if (!m_core.switchControl(name))
-    return fail(tr("核心未能接收切换请求。"));
+    return fail(tr("核心未能接收切换请求。"), "ipc");
   record(tr("已请求切换至 %1").arg(name));
   return true;
 }
@@ -850,7 +1023,7 @@ bool QuickController::tryShortcut(int index)
   const auto row = m_shortcuts.rows().at(index).toMap();
   const auto target = row.value("target").toString();
   if (!m_core.tryShortcut(target, row.value("action").toString()))
-    return fail(tr("核心未能接收快捷操作。"));
+    return fail(tr("核心未能接收快捷操作。"), "ipc");
   record(tr("已请求在 %1 试用快捷操作").arg(target));
   return true;
 }
@@ -868,8 +1041,27 @@ void QuickController::setIndicatorColor(const QString &name, int index)
   }
 }
 
+void QuickController::refreshFirewall()
+{
+  const auto port = Settings::value(Settings::Core::Port).toUInt();
+  m_firewall.refresh(port > 0 && port <= 65535 ? quint16(port) : 24800, m_pairing.port() != 0, running() && server());
+}
+
+QString QuickController::firewallHint() const
+{
+  if (m_unreachablePort)
+    return tr("上次未收到对方 TCP %1 的响应。请检查对方的防火墙和局域网隔离设置，或让对方发起配对。")
+        .arg(m_unreachablePort);
+  return m_firewall.hint();
+}
+
 void QuickController::diagnose()
 {
+  if (m_shutdown)
+    return;
+  refreshFirewall();
+  m_keyboard.refresh(running(), server());
+  m_debugLog.append("system", tr("正在检查核心文件、网络、TLS 和配置。"));
 #ifdef Q_OS_MACOS
   m_permissionStatus = macInputPermissionStatus();
 #endif
@@ -890,6 +1082,8 @@ void QuickController::diagnose()
     if (visibleToPeers() && !m_pairing.port() && !pairing() && !m_transfers.active())
       configurePairing();
     rescan();
+    m_debugLog.append("system", tr("本机核心、网络接口和证书检查通过，防火墙及键盘状态单独显示。"));
+    m_debugLog.append("discovery", networkStatus());
     record(tr("已检查本机网络、证书与核心文件 · %1").arg(status()));
   }
 }
@@ -900,13 +1094,15 @@ QString QuickController::networkStatus() const
   const auto pairing = !visibleToPeers()  ? tr("本机已隐藏")
                        : m_pairing.port() ? tr("配对端口 %1").arg(m_pairing.port())
                                           : tr("配对未监听");
-  return tr("%1 · %2 · 键鼠端口 %3").arg(discovery, pairing, Settings::value(Settings::Core::Port).toString());
+  return tr("%1 · %2 · 键鼠端口 %3")
+      .arg(discovery, pairing, QString::number(Settings::value(Settings::Core::Port).toUInt()));
 }
 
 void QuickController::requestInputAccess()
 {
 #ifdef Q_OS_MACOS
   const bool trusted = m_authorizeInput();
+  m_keyboard.refresh(running(), server());
   m_permissionStatus = macInputPermissionStatus();
   record(trusted ? tr("已授权本应用使用辅助功能。") : tr("请检查系统设置中的辅助功能授权，返回后重新检测。"));
 #endif

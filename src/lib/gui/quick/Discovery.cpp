@@ -22,6 +22,14 @@ constexpr quint16 kPort = 24801;
 constexpr int kHeartbeatMs = 4000;
 constexpr int kMaxPeers = 64;
 constexpr int kMaxBytes = 320;
+constexpr int kInvitationMs = 3 * kHeartbeatMs;
+constexpr int kServiceMs = 60000;
+
+bool validToken(const QByteArray &value)
+{
+  return value.size() == 32 &&
+         std::ranges::all_of(value, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
 
 bool validName(const QString &name)
 {
@@ -129,6 +137,7 @@ bool Discovery::open(
   // A new nonce for each activation suppresses our own packets without
   // broadcasting a persistent identifier, certificate or device code.
   m_id = QUuid::createUuid().toString(QUuid::Id128).toLatin1();
+  m_pairingPort = pairingPort;
   if (pairingPort)
     m_announcement = "peer " + QByteArray::number(pairingPort) + ' ' + name.toLatin1();
   m_heartbeat.start(kHeartbeatMs);
@@ -148,6 +157,10 @@ void Discovery::stop()
   m_interfaces.clear();
   m_lan.clear();
   m_announcement.clear();
+  m_pairingPort = 0;
+  m_consumed.clear();
+  m_callbackWindow = {};
+  m_callbackCount = 0;
   m_nextProbe = QDeadlineTimer();
   m_nextAnnouncement = QDeadlineTimer();
   if (!m_peers.isEmpty()) {
@@ -176,17 +189,102 @@ void Discovery::publish()
     send(m_announcement);
     // On some WLANs announcements reach only one side. Tell the peers
     // already seen through DNS-SD about this visible instance directly.
-    for (const auto &peer : std::as_const(m_peers)) {
+    for (auto &peer : m_peers) {
       if (peer.serviceIndex)
-        announceTo(peer.host);
+        announceTo(peer);
     }
   }
 }
 
-void Discovery::announceTo(const QHostAddress &address)
+void Discovery::announceTo(Peer &peer)
 {
-  if (!m_announcement.isEmpty() && m_socket.isValid())
-    m_socket.writeDatagram("Deskflow/1 " + m_id + ' ' + m_announcement, address, m_socket.localPort());
+  if (m_announcement.isEmpty() || !m_socket.isValid() || peer.serviceExpires.hasExpired())
+    return;
+  // Keep the original frame unchanged so earlier versions still discover us.
+  m_socket.writeDatagram("Deskflow/1 " + m_id + ' ' + m_announcement, peer.host, m_socket.localPort());
+  offer(peer);
+}
+
+bool Discovery::canUseCallback(const Peer &peer, uint index) const
+{
+  return m_pairingPort && peer.port == m_pairingPort && !m_announcement.isEmpty() && index && m_socket.isValid() &&
+         m_heartbeat.isActive() && !peer.expires.hasExpired() && onLink(peer.host, index, m_interfaces);
+}
+
+void Discovery::offer(Peer &peer)
+{
+  if (!canUseCallback(peer, peer.serviceIndex) || peer.serviceExpires.hasExpired())
+    return;
+  // Retransmit a live challenge on the heartbeat. A new challenge must have
+  // actually left our socket before it can authorize a return notification.
+  if (peer.issued.expires.hasExpired() || peer.issued.index != peer.serviceIndex) {
+    peer.issued = {
+        QUuid::createUuid().toString(QUuid::Id128).toLatin1(), QDeadlineTimer(kInvitationMs), peer.serviceIndex
+    };
+  }
+  const auto data = "Deskflow/1 " + m_id + " offer " + peer.id + ' ' + peer.issued.challenge;
+  if (m_socket.writeDatagram(data, peer.host, m_socket.localPort()) != data.size())
+    peer.issued = {};
+}
+
+bool Discovery::allowCallback()
+{
+  // Permit pairing followed immediately by a role request, but bound both
+  // the rate of return connections and the size of the replay cache.
+  if (m_callbackWindow.hasExpired()) {
+    m_callbackWindow = QDeadlineTimer(2000);
+    m_callbackCount = 0;
+  }
+  if (m_callbackCount >= 6)
+    return false;
+  ++m_callbackCount;
+  return true;
+}
+
+bool Discovery::requestCallback(const QHostAddress &host, quint16 port, const QByteArray &nonce)
+{
+  if (!validToken(nonce) || m_consumed.contains(nonce))
+    return false;
+  for (auto &peer : m_peers) {
+    auto &invitation = peer.received;
+    if (peer.host != host || peer.port != port || invitation.expires.hasExpired() ||
+        !canUseCallback(peer, invitation.index) || m_consumed.contains(invitation.challenge))
+      continue;
+    if (!allowCallback())
+      return false;
+    const auto data = "Deskflow/1 " + m_id + " callback " + peer.id + ' ' + invitation.challenge + ' ' + nonce;
+    if (m_socket.writeDatagram(data, peer.host, m_socket.localPort()) != data.size())
+      return false;
+    m_consumed.insert(invitation.challenge, QDeadlineTimer(kServiceMs));
+    m_consumed.insert(nonce, QDeadlineTimer(kServiceMs));
+    invitation = {};
+    return true;
+  }
+  return false;
+}
+
+void Discovery::receiveInvitation(const QList<QByteArray> &parts, Peer &peer, uint index)
+{
+  if (parts.size() < 5 || parts[3] != m_id || !validToken(parts[4]) || !canUseCallback(peer, index))
+    return;
+  if (parts[2] == "offer" && parts.size() == 5) {
+    if (peer.received.challenge != parts[4] && !m_consumed.contains(parts[4]))
+      peer.received = {parts[4], QDeadlineTimer(kInvitationMs), index};
+    return;
+  }
+  if (parts[2] != "callback" || parts.size() != 6 || !validToken(parts[5]) || peer.serviceIndex != index ||
+      peer.serviceExpires.hasExpired() || peer.issued.index != index || peer.issued.expires.hasExpired() ||
+      peer.issued.challenge != parts[4] || m_consumed.contains(parts[5]) || !allowCallback())
+    return;
+
+  // Consume before notifying listeners, including listeners that re-enter
+  // discovery or stop it. Neither the port nor the host comes from the frame.
+  const auto host = peer.host;
+  const auto port = peer.port;
+  m_consumed.insert(parts[5], QDeadlineTimer(kServiceMs));
+  peer.issued = {};
+  offer(peer);
+  Q_EMIT callbackRequested(host, port, parts[5]);
 }
 
 void Discovery::send(const QByteArray &payload)
@@ -222,32 +320,35 @@ bool Discovery::receive(const QNetworkDatagram &packet)
     return false;
 
   const auto parts = data.split(' ');
-  static const QRegularExpression idPattern(QStringLiteral(R"(\A[a-f0-9]{32}\z)"));
-  if (parts.size() < 3 || parts[1] == m_id || !idPattern.match(QString::fromLatin1(parts[1])).hasMatch())
+  if (parts.size() < 3 || parts[1] == m_id || !validToken(parts[1]))
+    return false;
+  const auto host = packet.senderAddress();
+  auto peer = std::ranges::find(m_peers, parts[1], &Peer::id);
+  if (peer != m_peers.end() && peer->host != host)
     return false;
   const auto destination = packet.destinationAddress();
   if (!destination.isNull() && destination != kGroup) {
-    // Direct messages only announce a peer. They must not trigger a probe
-    // response, withdraw a record or select a remote-supplied target port.
-    if (parts.size() != 5 || parts[2] != "peer" ||
-        !std::ranges::any_of(m_interfaces, [&](const QNetworkInterface &iface) {
-          if (packet.interfaceIndex() && packet.interfaceIndex() != static_cast<uint>(iface.index()))
-            return false;
-          return std::ranges::any_of(iface.addressEntries(), [&](const auto &entry) {
-            return entry.ip() == destination;
-          });
-        }))
+    const auto iface = std::ranges::find_if(m_interfaces, [&](const QNetworkInterface &link) {
+      if (packet.interfaceIndex() && packet.interfaceIndex() != static_cast<uint>(link.index()))
+        return false;
+      return std::ranges::any_of(link.addressEntries(), [&](const auto &entry) {
+        return entry.ip() == destination && entry.prefixLength() > 0 &&
+               host.isInSubnet(destination, entry.prefixLength());
+      });
+    });
+    if (iface == m_interfaces.end())
       return false;
+    if (parts[2] != "peer") {
+      if (peer != m_peers.end() && packet.destinationPort() == m_socket.localPort())
+        receiveInvitation(parts, *peer, iface->index());
+      return false;
+    }
   }
   if (parts.size() == 3 && parts[2] == "probe") {
     publish();
     return false;
   }
 
-  const auto host = packet.senderAddress();
-  auto peer = std::ranges::find(m_peers, parts[1], &Peer::id);
-  if (peer != m_peers.end() && peer->host != host)
-    return false;
   if (parts.size() == 3 && parts[2] == "gone" && peer != m_peers.end()) {
     m_peers.erase(peer);
     return true;
@@ -266,17 +367,15 @@ void Discovery::serviceFound(
     const QByteArray &id, const QString &name, const QHostAddress &host, quint16 port, uint index
 )
 {
-  if (!index || !port || id == m_id || !validName(name) || !onLink(host, index, m_lan))
+  if (!index || !port || id == m_id || !validToken(id) || !validName(name) || !onLink(host, index, m_lan))
     return;
   for (const auto &iface : std::as_const(m_lan)) {
     const auto entries = iface.addressEntries();
     if (std::ranges::any_of(entries, [&host](const auto &entry) { return entry.ip() == host; }))
       return;
   }
-  if (remember(id, name, host, port, index)) {
-    announceTo(host);
+  if (remember(id, name, host, port, index))
     Q_EMIT changed();
-  }
 }
 
 void Discovery::serviceRemoved(const QByteArray &id, uint index)
@@ -291,24 +390,32 @@ bool Discovery::remember(
 {
   // Bonjour and the legacy UDP heartbeat use one entry per activation.
   auto peer = std::ranges::find(m_peers, id, &Peer::id);
-  const QDeadlineTimer expires(serviceIndex ? 60000 : 3 * kHeartbeatMs);
+  const QDeadlineTimer expires(serviceIndex ? kServiceMs : 3 * kHeartbeatMs);
   if (peer != m_peers.end()) {
     if (peer->host == host && peer->name == name && peer->port == port) {
       if (expires > peer->expires)
         peer->expires = expires;
-      if (serviceIndex)
+      if (serviceIndex) {
+        const bool newlyVisible = peer->serviceIndex != serviceIndex || peer->serviceExpires.hasExpired();
         peer->serviceIndex = serviceIndex;
+        peer->serviceExpires = expires;
+        if (newlyVisible)
+          announceTo(*peer);
+      }
     }
     return false;
   }
   if (m_peers.size() >= kMaxPeers)
     return false;
-  m_peers.append(Peer{id, name, host, port, expires, serviceIndex});
+  m_peers.append(Peer{id, name, host, port, expires, serviceIndex, serviceIndex ? expires : QDeadlineTimer(), {}, {}});
+  if (serviceIndex)
+    announceTo(m_peers.last());
   return true;
 }
 
 void Discovery::expire()
 {
+  m_consumed.removeIf([](QHash<QByteArray, QDeadlineTimer>::iterator it) { return it.value().hasExpired(); });
   if (m_services && m_refresh.hasExpired())
     rescan();
   if (m_peers.removeIf([](const Peer &peer) { return peer.expires.hasExpired(); }))

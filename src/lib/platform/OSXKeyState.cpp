@@ -184,34 +184,42 @@ bool isModifier(uint8_t virtualKey)
   return (modifiers.find(virtualKey) != modifiers.end());
 }
 
-AutoTISInputSourceRef copyKeyboardLayoutForKeyTranslation()
+const UCKeyboardLayout *layoutBytes(CFDataRef data)
 {
-  std::scoped_lock lock(g_tisMutex);
-
-  AutoTISInputSourceRef keyboardLayout(TISCopyCurrentKeyboardLayoutInputSource(), CFRelease);
-  AutoTISInputSourceRef inputSource(TISCopyCurrentKeyboardInputSource(), CFRelease);
-
-  const bool inputSourceHasLayout =
-      inputSource && TISGetInputSourceProperty(inputSource.get(), kTISPropertyUnicodeKeyLayoutData) != nullptr;
-
-  CFBooleanRef isSelectCapable = nullptr;
-  if (keyboardLayout) {
-    isSelectCapable =
-        (CFBooleanRef)TISGetInputSourceProperty(keyboardLayout.get(), kTISPropertyInputSourceIsSelectCapable);
-  }
-  const bool keyboardLayoutIsSelectCapable = isSelectCapable && CFBooleanGetValue(isSelectCapable);
-
-  if (inputSource && keyboardLayout && !inputSourceHasLayout && !keyboardLayoutIsSelectCapable) {
-    AutoTISInputSourceRef asciiKeyboardLayout(TISCopyCurrentASCIICapableKeyboardLayoutInputSource(), CFRelease);
-    if (asciiKeyboardLayout) {
-      return asciiKeyboardLayout;
-    }
-  }
-
-  return keyboardLayout;
+  if (!data || CFGetTypeID(data) != CFDataGetTypeID() ||
+      CFDataGetLength(data) < static_cast<CFIndex>(sizeof(UCKeyboardLayout)))
+    return nullptr;
+  return reinterpret_cast<const UCKeyboardLayout *>(CFDataGetBytePtr(data));
 }
 
 } // namespace
+
+OSXKeyState::Layout OSXKeyState::copyLayout(bool ascii) const
+{
+  std::scoped_lock lock(g_tisMutex);
+  AutoTISInputSourceRef source(
+      ascii ? TISCopyCurrentASCIICapableKeyboardLayoutInputSource() : TISCopyCurrentKeyboardLayoutInputSource(),
+      CFRelease
+  );
+  Layout result;
+  if (!source)
+    return result;
+  auto data = static_cast<CFDataRef>(TISGetInputSourceProperty(source.get(), kTISPropertyUnicodeKeyLayoutData));
+  if (!layoutBytes(data))
+    return result;
+  // The input source owns this property. Keep the bytes alive through UCKeyTranslate.
+  result.data.reset(static_cast<CFDataRef>(CFRetain(data)));
+  if (!ascii) {
+    // Preserve the existing preference for a selectable layout with input methods.
+    auto selectable =
+        static_cast<CFBooleanRef>(TISGetInputSourceProperty(source.get(), kTISPropertyInputSourceIsSelectCapable));
+    if (!selectable || !CFBooleanGetValue(selectable)) {
+      AutoTISInputSourceRef input(TISCopyCurrentKeyboardInputSource(), CFRelease);
+      result.preferAscii = input && !TISGetInputSourceProperty(input.get(), kTISPropertyUnicodeKeyLayoutData);
+    }
+  }
+  return result;
+}
 
 //
 // OSXKeyState
@@ -273,7 +281,6 @@ KeyModifierMask OSXKeyState::mapModifiersFromOSX(uint32_t mask) const
     outMask |= KeyModifierNumLock;
   }
 
-  LOG_VERBOSE("mask=%04x outMask=%04x", mask, outMask);
   return outMask;
 }
 
@@ -305,6 +312,8 @@ KeyModifierMask OSXKeyState::mapModifiersToCarbon(uint32_t mask) const
 KeyButton OSXKeyState::mapKeyFromEvent(KeyIDs &ids, KeyModifierMask *maskOut, CGEventRef event) const
 {
   ids.clear();
+  if (!event)
+    return 0;
 
   // map modifier key
   if (maskOut != nullptr) {
@@ -334,17 +343,33 @@ KeyButton OSXKeyState::mapKeyFromEvent(KeyIDs &ids, KeyModifierMask *maskOut, CG
     return mapVirtualKeyToKeyButton(vkCode);
   }
 
-  // get keyboard info
-  AutoTISInputSourceRef currentKeyboardLayout = copyKeyboardLayoutForKeyTranslation();
-  CFDataRef ref = nullptr;
-  {
-    std::scoped_lock lock(g_tisMutex);
-    if (currentKeyboardLayout)
-      ref = (CFDataRef)TISGetInputSourceProperty(currentKeyboardLayout.get(), kTISPropertyUnicodeKeyLayoutData);
+  auto current = copyLayout(false);
+  const auto *layout = layoutBytes(current.data.get());
+  bool usingAscii = false;
+  if (!layout || current.preferAscii) {
+    auto fallback = copyLayout(true);
+    if (const auto *bytes = layoutBytes(fallback.data.get())) {
+      current = std::move(fallback);
+      layout = bytes;
+      usingAscii = true;
+      if (!m_reportedFallback) {
+        m_reportedFallback = true;
+        LOG_INFO("macOS keyboard using ASCII fallback layout");
+      }
+    }
   }
-
-  if (!currentKeyboardLayout) {
-    return kKeyNone;
+  if (!layout) {
+    m_deadKeyState = 0;
+    if (!m_reportedMissingLayout) {
+      m_reportedMissingLayout = true;
+      LOG_WARN("macOS keyboard layout data unavailable");
+    }
+    return 0;
+  }
+  if (usingAscii != m_usingAscii) {
+    // Dead-key state is meaningful only within the layout that created it.
+    m_deadKeyState = 0;
+    m_usingAscii = usingAscii;
   }
 
   // get the event modifiers and remove the command and control
@@ -372,35 +397,34 @@ KeyButton OSXKeyState::mapKeyFromEvent(KeyIDs &ids, KeyModifierMask *maskOut, CG
     return 0;
   }
 
-  // translate via uchr resource
-  const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(ref);
-  const bool layoutValid = (layout != nullptr);
-
-  if (layoutValid) {
-    // translate key
-    UniCharCount count;
-    UniChar chars[2];
-    LOG_VERBOSE("modifiers: %08x", modifiers & 0xffu);
-    OSStatus status = UCKeyTranslate(
-        layout, vkCode & 0xffu, action, (modifiers >> 8) & 0xffu, LMGetKbdType(), 0, &m_deadKeyState,
-        sizeof(chars) / sizeof(chars[0]), &count, chars
-    );
-
-    // get the characters
-    if (status == 0) {
-      if (count != 0 || m_deadKeyState == 0) {
-        m_deadKeyState = 0;
-        for (UniCharCount i = 0; i < count; ++i) {
-          ids.push_back(IOSXKeyResource::unicharToKeyID(chars[i]));
-        }
-        adjustAltGrModifier(ids, maskOut, isCommand);
-        return mapVirtualKeyToKeyButton(vkCode);
-      }
-      return 0;
+  UniCharCount count = 0;
+  UniChar chars[2];
+  const OSStatus status = UCKeyTranslate(
+      layout, vkCode & 0xffu, action, (modifiers >> 8) & 0xffu, LMGetKbdType(), 0, &m_deadKeyState,
+      sizeof(chars) / sizeof(chars[0]), &count, chars
+  );
+  if (status != noErr) {
+    m_deadKeyState = 0;
+    if (!m_reportedTranslationFailure) {
+      m_reportedTranslationFailure = true;
+      LOG_WARN("macOS keyboard layout translation failed");
     }
+    return 0;
   }
+  if (!count)
+    return 0; // A dead key can produce no output until the next character.
 
-  return 0;
+  if (m_reportedMissingLayout || m_reportedTranslationFailure) {
+    m_reportedMissingLayout = false;
+    m_reportedTranslationFailure = false;
+    LOG_INFO("macOS keyboard layout translation recovered");
+  }
+  m_deadKeyState = 0;
+  for (UniCharCount i = 0; i < count; ++i)
+    ids.push_back(IOSXKeyResource::unicharToKeyID(chars[i]));
+  if (maskOut)
+    adjustAltGrModifier(ids, maskOut, isCommand);
+  return mapVirtualKeyToKeyButton(vkCode);
 }
 
 bool OSXKeyState::fakeCtrlAltDel()
@@ -536,9 +560,6 @@ void OSXKeyState::getKeyMap(deskflow::KeyMap &keyMap)
     // add special keys
     getKeyMapForSpecialKeys(keyMap, g);
 
-    const void *resource;
-    bool layoutValid = false;
-
     // add regular keys from the layout's key data
     TISInputSourceRef keyboardLayout = (TISInputSourceRef)CFArrayGetValueAtIndex(m_groups.get(), g);
     CFDataRef resourceRef = nullptr;
@@ -547,11 +568,7 @@ void OSXKeyState::getKeyMap(deskflow::KeyMap &keyMap)
       resourceRef = (CFDataRef)TISGetInputSourceProperty(keyboardLayout, kTISPropertyUnicodeKeyLayoutData);
     }
 
-    layoutValid = resourceRef != nullptr;
-    if (layoutValid)
-      resource = CFDataGetBytePtr(resourceRef);
-
-    if (layoutValid) {
+    if (const auto *resource = layoutBytes(resourceRef)) {
       OSXKeyLayoutResource keyResource(resource, keyboardType);
       if (keyResource.isValid()) {
         LOG_VERBOSE("using key layout for group %d", g);
@@ -949,7 +966,7 @@ bool OSXKeyState::getGroups(AutoCFArray &groups) const
     kbds = AutoCFArray(TISCreateInputSourceList(dict.get(), false), CFRelease);
   }
 
-  if (CFArrayGetCount(kbds.get()) > 0) {
+  if (kbds && CFArrayGetCount(kbds.get()) > 0) {
     groups = std::move(kbds);
   } else {
     LOG_VERBOSE("can't get keyboard layouts");
@@ -961,6 +978,8 @@ bool OSXKeyState::getGroups(AutoCFArray &groups) const
 
 void OSXKeyState::setGroup(int32_t group)
 {
+  if (!m_groups || group < 0 || group >= CFArrayGetCount(m_groups.get()))
+    return;
   TISInputSourceRef keyboardLayout = (TISInputSourceRef)CFArrayGetValueAtIndex(m_groups.get(), group);
   if (!keyboardLayout) {
     LOG_WARN("needed keyboard layout is null");

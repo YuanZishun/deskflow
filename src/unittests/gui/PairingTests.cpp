@@ -78,12 +78,19 @@ private Q_SLOTS:
       local.rotate();
     QSignalSpy errors(&local, &Pairing::error);
     QSignalSpy limit(&other, &Pairing::error);
+    int invitations = 0;
+    local.setCallbackRequester([&](const QHostAddress &, quint16, const QByteArray &) {
+      ++invitations;
+      return false;
+    });
     for (int i = 0; i < 5; ++i) {
       QCOMPARE(other.code(), correct);
       QVERIFY(local.pair(host, other.port(), wrong));
       QTRY_VERIFY_WITH_TIMEOUT(!local.busy(), 15000);
       QCOMPARE(errors.size(), i + 1);
     }
+    QCOMPARE(invitations, 0); // A responsive peer rejected authentication. Do not try a different path.
+    local.setCallbackRequester({});
     QTRY_COMPARE(limit.size(), 1);
     QVERIFY(other.code().isEmpty());
     QVERIFY(local.pair(host, other.port(), correct));
@@ -100,6 +107,160 @@ private Q_SLOTS:
     QTRY_VERIFY_WITH_TIMEOUT(!local.busy(), 15000);
     QCOMPARE(local.peers().size(), 1);
     QCOMPARE(other.peers().size(), 1);
+  }
+
+  void reverseConnection_data()
+  {
+    QTest::addColumn<bool>("correct");
+    QTest::newRow("pair-and-authenticate") << true;
+    QTest::newRow("reject-wrong-code") << false;
+  }
+
+  void reverseConnection()
+  {
+    QTemporaryDir a, b;
+    QVERIFY(a.isValid() && b.isValid());
+    const auto localKey = a.filePath("local.pem");
+    const auto remoteKey = b.filePath("remote.pem");
+    deskflow::generatePemSelfSignedCert(localKey);
+    deskflow::generatePemSelfSignedCert(remoteKey);
+    Pairing local(a.path()), remote(b.path());
+    const QHostAddress loopback(QHostAddress::LocalHost);
+    const auto host = loopback.toString();
+    QVERIFY(local.listen("first", localKey, loopback, 0));
+    QVERIFY(remote.listen("second", remoteKey, loopback, 0));
+    QTcpServer unused;
+    QVERIFY(unused.listen(loopback, 0));
+    const auto refused = unused.serverPort();
+    unused.close();
+
+    QFETCH(bool, correct);
+    const auto originalCode = remote.code();
+    const auto wrong = QString::number((originalCode.toInt() + 1) % 1000000).rightJustified(6, '0');
+    while (local.code() == originalCode || local.code() == wrong)
+      local.rotate();
+    QList<QByteArray> invitations;
+    local.setCallbackRequester([&](const QHostAddress &address, quint16 port, const QByteArray &nonce) {
+      if (address != loopback || port != (invitations.isEmpty() ? refused : local.peer(host).port))
+        return false;
+      invitations.append(nonce);
+      return true;
+    });
+    QSignalSpy errors(&local, &Pairing::error);
+    QSignalSpy paired(&local, &Pairing::paired);
+    local.pair(host, refused, correct ? originalCode : wrong);
+    QTRY_COMPARE(invitations.size(), 1);
+    QVERIFY(local.busy());
+    const auto nonce = invitations.first();
+    QCOMPARE(nonce.size(), 32);
+    QVERIFY(QByteArray::fromHex(nonce).toHex() == nonce);
+
+    // An unsolicited reverse connection must neither receive a handshake
+    // nor consume the invitation intended for the actual peer.
+    QTcpSocket unrelated;
+    unrelated.connectToHost(loopback, local.port());
+    QTRY_COMPARE(unrelated.state(), QAbstractSocket::ConnectedState);
+    auto mismatch = nonce;
+    mismatch[0] = nonce[0] == '0' ? '1' : '0';
+    QCOMPARE(unrelated.write("R" + mismatch), 33);
+    QTRY_COMPARE(unrelated.state(), QAbstractSocket::UnconnectedState);
+    QCOMPARE(unrelated.bytesAvailable(), 0);
+    QVERIFY(local.busy());
+    QVERIFY(local.peers().isEmpty());
+    remote.respondToCallback(loopback, local.port(), nonce);
+    QTRY_VERIFY_WITH_TIMEOUT(!local.busy(), 15000);
+    QCOMPARE(invitations.size(), 1);
+    if (!correct) {
+      QCOMPARE(errors.size(), 1);
+      QVERIFY(paired.isEmpty());
+      QVERIFY(local.peers().isEmpty());
+      QVERIFY(remote.peers().isEmpty());
+      QCOMPARE(remote.code(), originalCode);
+      return;
+    }
+
+    QVERIFY(errors.isEmpty());
+    QCOMPARE(paired.size(), 1);
+    QCOMPARE(local.peer(host).name, "second");
+    QCOMPARE(remote.peer(host).name, "first");
+    QVERIFY(remote.code() != originalCode);
+
+    // Reopen the receiver on another port. The original endpoint stored
+    // by the requester now refuses TCP, but both certificate pins remain.
+    const auto originalPort = local.peer(host).port;
+    Pairing restored(b.path());
+    QVERIFY(restored.listen("second", remoteKey, loopback, 0));
+    QVERIFY(restored.port() != originalPort);
+    remote.stop();
+    int requests = 0;
+    connect(
+        &restored, &Pairing::authenticated, this,
+        [&](const Pairing::Peer &peer, SecureChannel *channel, const QJsonObject &request) {
+          QCOMPARE(peer.name, "first");
+          QCOMPARE(request.value("type"), "identify");
+          ++requests;
+          QVERIFY(channel->write(R"({"accepted":true})"));
+          channel->close();
+        }
+    );
+    int replies = 0;
+    connect(&local, &Pairing::response, this, [&](const Pairing::Peer &peer, const QJsonObject &response) {
+      QCOMPARE(peer.name, "second");
+      QVERIFY(response.value("accepted").toBool());
+      ++replies;
+    });
+    local.request(host, {{"type", "identify"}});
+    QTRY_COMPARE(invitations.size(), 2);
+    QVERIFY(invitations.last() != nonce);
+    restored.respondToCallback(loopback, local.port(), invitations.last());
+    QTRY_VERIFY_WITH_TIMEOUT(!local.busy(), 15000);
+    QCOMPARE(requests, 1);
+    QCOMPARE(replies, 1);
+    QCOMPARE(paired.size(), 1);
+    QVERIFY(errors.isEmpty());
+  }
+
+  void callbackStopAndTimeout()
+  {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto pem = directory.filePath("local.pem");
+    deskflow::generatePemSelfSignedCert(pem);
+    Pairing local(directory.path());
+    QSignalSpy errors(&local, &Pairing::error);
+    QList<QByteArray> invitations;
+    local.setCallbackRequester([&](const QHostAddress &, quint16, const QByteArray &nonce) {
+      invitations.append(nonce);
+      return true;
+    });
+    for (int i = 0; i < 2; ++i) {
+      QVERIFY(local.listen("local", pem, QHostAddress::LocalHost, 0));
+      QTcpServer unused;
+      QVERIFY(unused.listen(QHostAddress::LocalHost, 0));
+      const auto refused = unused.serverPort();
+      unused.close();
+      local.pair("127.0.0.1", refused, local.code() == "123456" ? "654321" : "123456");
+      QTRY_COMPARE(invitations.size(), i + 1);
+      QVERIFY(local.busy());
+      if (i == 0) {
+        local.stop();
+        QVERIFY(!local.busy());
+        QVERIFY(!local.port());
+      }
+    }
+    QVERIFY(invitations.first() != invitations.last());
+    // A callback delayed across stop/restart cannot claim the new request.
+    QTcpSocket stale;
+    stale.connectToHost(QHostAddress::LocalHost, local.port());
+    QTRY_COMPARE(stale.state(), QAbstractSocket::ConnectedState);
+    QCOMPARE(stale.write("R" + invitations.first()), 33);
+    QTRY_COMPARE(stale.state(), QAbstractSocket::UnconnectedState);
+    QVERIFY(local.busy());
+    QVERIFY(errors.isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(!local.busy(), 9000);
+    QCOMPARE(errors.size(), 1);
+    QVERIFY(errors.first().first().toString().contains("回连"));
+    QVERIFY(local.peers().isEmpty());
   }
 
   void refuseOneSidedPairing_data()
@@ -121,18 +282,100 @@ private Q_SLOTS:
     QTcpServer server;
     QVERIFY(server.listen(QHostAddress::LocalHost, 0));
     const auto port = server.serverPort();
+    // A hidden computer neither responds to discovery invitations nor
+    // advertises a callback endpoint when its own direct request fails.
+    local.respondToCallback(QHostAddress::LocalHost, port, QByteArray(32, 'a'));
+    QTest::qWait(100);
+    QVERIFY(!server.hasPendingConnections());
+    int invitations = 0;
+    local.setCallbackRequester([&](const QHostAddress &, quint16, const QByteArray &) {
+      ++invitations;
+      return false;
+    });
     QSignalSpy errors(&local, &Pairing::error);
     QVERIFY(local.pair("127.0.0.1", port, "123456"));
     QTRY_VERIFY(server.hasPendingConnections());
-    server.nextPendingConnection()->abort();
+    auto *remote = server.nextPendingConnection();
+    QTRY_VERIFY(remote->bytesAvailable() > 0);
+    remote->disconnectFromHost();
     QTRY_VERIFY(!local.busy());
     QCOMPARE(errors.size(), 1);
+    const auto closed = errors.first().first().toString();
+    QVERIFY(closed.contains("未收到对方数据"));
+    QVERIFY(closed.contains(QString::number(port)));
+    QVERIFY(!closed.contains("认证失败"));
     server.close();
-    QVERIFY(local.pair("127.0.0.1", port, "123456"));
+    local.pair("127.0.0.1", port, "123456");
     QTRY_VERIFY(!local.busy());
     QCOMPARE(errors.size(), 2);
+    const auto refused = errors.last().first().toString();
+    QVERIFY(refused.contains("拒绝"));
+    QVERIFY(refused.contains("防火墙"));
+    QVERIFY(refused.contains("对方发起"));
+    QCOMPARE(invitations, 0);
     local.stop();
     QVERIFY(!local.pair("127.0.0.1", port, "123456"));
+  }
+
+  void classifyInterruption_data()
+  {
+    QTest::addColumn<int>("socketError");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("network-after-connected") << int(QAbstractSocket::NetworkError) << QStringLiteral("网络拒绝或中断");
+    QTest::newRow("timeout") << int(QAbstractSocket::SocketTimeoutError) << QStringLiteral("连接超时");
+    QTest::newRow("other-protocol") << -1 << QStringLiteral("安全握手未完成");
+  }
+
+  void classifyInterruption()
+  {
+    QFETCH(int, socketError);
+    QFETCH(QString, expected);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto pem = directory.filePath("local.pem");
+    deskflow::generatePemSelfSignedCert(pem);
+    Pairing local(directory.path());
+    QVERIFY(local.listen("private-computer", pem, QHostAddress::Null));
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    const auto port = server.serverPort();
+    QSignalSpy errors(&local, &Pairing::error);
+    QSignalSpy diagnostics(&local, &Pairing::diagnostic);
+    QVERIFY(local.pair("127.0.0.1", port, "123456"));
+    QTRY_VERIFY(server.hasPendingConnections());
+    auto *remote = server.nextPendingConnection();
+    QTRY_VERIFY(remote->bytesAvailable() > 0);
+    if (socketError >= 0) {
+      // Some Qt platforms report a refused connection as NetworkError just
+      // after connected(). Reproduce that ordering without a real firewall.
+      auto *socket = local.findChild<QTcpSocket *>();
+      QVERIFY(socket);
+      QCOMPARE(socket->state(), QAbstractSocket::ConnectedState);
+      Q_EMIT socket->errorOccurred(static_cast<QAbstractSocket::SocketError>(socketError));
+    } else {
+      remote->write("HTTP/1.1 400 private-reply\r\n\r\n");
+    }
+    QTRY_VERIFY(!local.busy());
+    QTRY_COMPARE(remote->state(), QAbstractSocket::UnconnectedState);
+    QCoreApplication::processEvents();
+    QCOMPARE(errors.size(), 1);
+    const auto userError = errors.first().first().toString();
+    QVERIFY(userError.contains(expected));
+    QVERIFY(userError.contains(QString::number(port)));
+    QCOMPARE(userError.contains("未收到对方数据"), socketError >= 0);
+    QVERIFY(!userError.contains("认证失败"));
+    int terminal = 0;
+    for (const auto &event : diagnostics) {
+      const auto message = event[1].toString();
+      for (const auto *secret : {"private-computer", "private-reply", "127.0.0.1", "123456", ".pem"})
+        QVERIFY(!message.contains(secret) && !userError.contains(secret));
+      if (event[0].toString() == "error") {
+        ++terminal;
+        QVERIFY(message.contains(socketError >= 0 ? "Qt 错误" : "Mbed TLS 错误"));
+      }
+    }
+    QCOMPARE(terminal, 1);
+    QVERIFY(local.peers().isEmpty());
   }
 
   void refuseOneSidedPairing()
@@ -245,6 +488,7 @@ private Q_SLOTS:
     QCOMPARE(local.peer(host).name, "other");
     Pairing restored(a.path());
     QCOMPARE(restored.peer(host), local.peer(host));
+    errors.clear();
 
     int requests = 0;
     connect(
@@ -266,6 +510,8 @@ private Q_SLOTS:
     QTRY_VERIFY_WITH_TIMEOUT(!local.busy(), 15000);
     QCOMPARE(requests, 1);
     QCOMPARE(replies, 1);
+    QCoreApplication::processEvents();
+    QVERIFY(errors.isEmpty());
 
     const auto port = other.port();
     other.stop();
@@ -276,6 +522,9 @@ private Q_SLOTS:
     QTRY_VERIFY_WITH_TIMEOUT(!local.busy(), 15000);
     QCOMPARE(requests, 1);
     QCOMPARE(replies, 1);
+    QCOMPARE(errors.size(), 1);
+    QVERIFY(errors.first().first().toString().contains("证书"));
+    QVERIFY(!errors.first().first().toString().contains("设备码"));
 
     FingerprintDatabase db;
     db.addTrusted({QCryptographicHash::Sha256, local.peer(host).fingerprint()});

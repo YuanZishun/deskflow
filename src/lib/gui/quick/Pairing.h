@@ -7,11 +7,14 @@
 #pragma once
 
 #include <QDeadlineTimer>
+#include <QHash>
 #include <QHostAddress>
 #include <QJsonObject>
 #include <QPointer>
 #include <QTcpServer>
 #include <QTimer>
+#include <functional>
+#include <optional>
 
 namespace deskflow::gui {
 class SecureChannel;
@@ -42,7 +45,7 @@ public:
   QString code() const;
   bool busy() const
   {
-    return !m_outgoing.isNull();
+    return m_attempt.has_value();
   }
   QList<Peer> peers() const
   {
@@ -52,24 +55,70 @@ public:
   bool pair(const QString &host, quint16 port, const QString &code);
   bool request(const QString &host, const QJsonObject &command);
   bool forget(const QString &host);
+  void cancelInputRequest();
   void rotate();
+
+  // A callback only changes who opens TCP. The original initiator still
+  // verifies the code or certificate as a TLS client.
+  using RequestCallback = std::function<bool(const QHostAddress &, quint16, const QByteArray &)>;
+  void setCallbackRequester(RequestCallback requester)
+  {
+    m_requestCallback = std::move(requester);
+  }
+  void respondToCallback(const QHostAddress &host, quint16 port, const QByteArray &nonce);
 
 Q_SIGNALS:
   void changed();
   void progress(const QString &message);
+  void diagnostic(const QString &level, const QString &message);
+  void endpointUnreachable(quint16 port);
   void paired(const QString &name, const QString &host);
   void error(const QString &text);
   void authenticated(const Peer &peer, SecureChannel *channel, const QJsonObject &request);
   void response(const Peer &peer, const QJsonObject &response);
   void opened(SecureChannel *channel);
+  void inputOpened(const Peer &peer, SecureChannel *channel);
 
 private:
-  void accept(QTcpSocket *socket);
+  enum class Stage
+  {
+    Connecting,
+    Greeting,
+    Code,
+    Certificate,
+    Identity,
+    Saving,
+    Command,
+    Finished
+  };
+  struct Session
+  {
+    Stage stage;
+    quint16 port;
+    bool received = false;
+  };
+  static QString stageName(Stage stage);
+  void advance(QTcpSocket *socket, Stage stage);
+  void finish(QTcpSocket *socket, const QString &message, bool success, const QString &detail = {});
+  void networkFailure(QTcpSocket *socket, QAbstractSocket::SocketError code);
+  SecureChannel *makeChannel(QTcpSocket *socket, bool client);
+  struct Attempt
+  {
+    Peer peer;
+    QString password;
+    QJsonObject command;
+    QByteArray nonce;
+    QDeadlineTimer deadline;
+  };
+  void accept(QTcpSocket *socket, bool returning = false);
+  void acceptCallback(QTcpSocket *socket);
+  bool tryCallback(QTcpSocket *socket, QAbstractSocket::SocketError error);
+  void startClientChannel(QTcpSocket *socket);
   bool connectTo(Peer peer, const QString &password, const QJsonObject &command);
-  void watch(QTcpSocket *socket);
-  void release(QTcpSocket *socket, const QString &reason);
+  void watch(QTcpSocket *socket, quint16 port);
+  void release(QTcpSocket *socket, const QString &reason, const QString &detail = {});
   QJsonObject identity() const;
-  bool validate(const QJsonObject &identity, const QString &host, QList<Peer> &peers) const;
+  QString identityError(const QJsonObject &identity, const QString &host, QList<Peer> &peers) const;
   void exchangeIdentity(
       QTcpSocket *socket, SecureChannel *channel, const QJsonObject &identity, const QString &expectedCode = {}
   );
@@ -86,8 +135,10 @@ private:
   QList<Peer> m_peers;
   QString m_code;
   int m_attempts = 0;
+  RequestCallback m_requestCallback;
+  std::optional<Attempt> m_attempt;
   QPointer<QTcpSocket> m_outgoing;
-  QSet<QTcpSocket *> m_sessions;
+  QHash<QTcpSocket *, Session> m_sessions;
 };
 
 } // namespace deskflow::gui

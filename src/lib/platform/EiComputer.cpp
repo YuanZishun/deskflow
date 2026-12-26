@@ -96,8 +96,6 @@ EiComputer::~EiComputer()
   m_events->adoptBuffer(nullptr);
   m_events->removeHandler(EventTypes::System, m_events->getSystemTarget());
 
-  cancelIdleEmulationTimer();
-
   cleanupEi();
 
   delete m_keyState;
@@ -151,6 +149,9 @@ void EiComputer::initEi()
 
 void EiComputer::cleanupEi()
 {
+  cancelIdleEmulationTimer();
+  m_emulation.clear();
+  m_keyboardUnavailable = false;
   for (auto device : m_eiDevices) {
     delete static_cast<ScrollRemainder *>(ei_device_get_user_data(device));
     ei_device_set_user_data(device, nullptr);
@@ -318,7 +319,7 @@ void EiComputer::fakeMouseButton(ButtonID button, bool press)
 {
   uint32_t code;
 
-  if (!m_eiPointer)
+  if (!m_isOnComputer || !m_eiPointer)
     return;
 
   switch (button) {
@@ -336,7 +337,8 @@ void EiComputer::fakeMouseButton(ButtonID button, bool press)
     break;
   }
 
-  ensureEmulating();
+  if (!ensureEmulating(m_eiPointer))
+    return;
   ei_device_button_button(m_eiPointer, code, press);
   ei_device_frame(m_eiPointer, ei_now(m_ei));
 }
@@ -350,46 +352,43 @@ void EiComputer::fakeMouseMove(int32_t x, int32_t y)
     return;
   }
 
-  if (!m_eiAbs)
+  if (!ensureEmulating(m_eiAbs))
     return;
 
-  ensureEmulating();
   ei_device_pointer_motion_absolute(m_eiAbs, x, y);
   ei_device_frame(m_eiAbs, ei_now(m_ei));
 }
 
 void EiComputer::fakeMouseRelativeMove(int32_t dx, int32_t dy) const
 {
-  if (!m_eiPointer)
+  if (!m_isOnComputer || !m_eiPointer || !ensureEmulating(m_eiPointer))
     return;
 
-  ensureEmulating();
   ei_device_pointer_motion(m_eiPointer, dx, dy);
   ei_device_frame(m_eiPointer, ei_now(m_ei));
 }
 
 void EiComputer::fakeMouseWheel(ScrollDelta delta) const
 {
-  if (!m_eiPointer)
+  if (!m_isOnComputer || !m_eiPointer || !ensureEmulating(m_eiPointer))
     return;
 
   delta = applyScrollModifier(delta);
   // libei and deskflow seem to use opposite directions, so we have
   // to send EI the opposite of the value received if we want to remain
   // compatible with other platforms (including X11).
-  ensureEmulating();
   ei_device_scroll_discrete(m_eiPointer, -delta.x, -delta.y);
   ei_device_frame(m_eiPointer, ei_now(m_ei));
 }
 
 void EiComputer::fakeKey(uint32_t keycode, bool isDown) const
 {
-  if (!m_eiKeyboard)
+  // Directed shortcuts can arrive without the pointer entering this screen.
+  if (!ensureEmulating(m_eiKeyboard))
     return;
 
   auto xkbKeycode = keycode + 8;
   m_keyState->updateXkbState(xkbKeycode, isDown);
-  ensureEmulating();
   ei_device_keyboard_key(m_eiKeyboard, keycode, isDown);
   ei_device_frame(m_eiKeyboard, ei_now(m_ei));
 }
@@ -402,6 +401,7 @@ void EiComputer::enable()
 
 void EiComputer::disable()
 {
+  stopEmulating();
   m_activated = false;
 }
 
@@ -414,47 +414,31 @@ void EiComputer::cancelIdleEmulationTimer() const
   }
 }
 
-void EiComputer::ensureEmulating() const
+bool EiComputer::ensureEmulating(ei_device *device) const
 {
-  if (m_isPrimary || !m_isOnComputer)
-    return;
-
-  if (!m_isEmulating) {
-    ++m_sequenceNumber;
-    if (m_eiPointer)
-      ei_device_start_emulating(m_eiPointer, m_sequenceNumber);
-    if (m_eiKeyboard)
-      ei_device_start_emulating(m_eiKeyboard, m_sequenceNumber);
-    if (m_eiAbs)
-      ei_device_start_emulating(m_eiAbs, m_sequenceNumber);
-    m_isEmulating = true;
-  }
+  if (m_isPrimary || !m_activated || !m_emulation.ensure(device, ei_device_start_emulating))
+    return false;
 
   cancelIdleEmulationTimer();
-  if (Settings::value(Settings::Core::PreventSleep).toBool())
-    return;
+  if (m_isOnComputer && Settings::value(Settings::Core::PreventSleep).toBool())
+    return true;
 
   m_idleEmulationTimer = m_events->newOneShotTimer(s_idleEmulationTimeout, nullptr);
   m_events->addHandler(EventTypes::Timer, m_idleEmulationTimer, [this](const auto &) { stopEmulating(); });
+  return true;
 }
 
 void EiComputer::stopEmulating() const
 {
   cancelIdleEmulationTimer();
-  if (!m_isEmulating)
-    return;
-  if (m_eiPointer)
-    ei_device_stop_emulating(m_eiPointer);
-  if (m_eiKeyboard)
-    ei_device_stop_emulating(m_eiKeyboard);
-  if (m_eiAbs)
-    ei_device_stop_emulating(m_eiAbs);
-  m_isEmulating = false;
+  m_emulation.stop(ei_device_stop_emulating);
 }
 
 void EiComputer::enter()
 {
   m_isOnComputer = true;
+  if (!m_isPrimary && !m_emulation.ready(m_eiKeyboard))
+    keyboardUnavailable();
   if (!m_isPrimary && m_eiAbs) {
     // Emulation is started lazily by ensureEmulating() on the first injected
     // input and released again after a short idle, so this computer can DPMS-sleep
@@ -604,10 +588,46 @@ void EiComputer::updateShape()
   }
 }
 
+void EiComputer::keyboardUnavailable()
+{
+  if (!m_keyboardUnavailable) {
+    LOG_WARN("ei: secondary keyboard unavailable");
+    m_keyboardUnavailable = true;
+  }
+}
+
+void EiComputer::keyboardReady()
+{
+  // A pause implicitly releases depressed keys. Drop any synthetic state
+  // accumulated before or during the pause, retaining compositor lock state.
+  m_keyState->updateKeyState();
+  m_keyboardUnavailable = false;
+  LOG_INFO("ei: secondary keyboard ready");
+}
+
+void EiComputer::bindKeyboard(ei_device *device)
+{
+  m_eiKeyboard = ei_device_ref(device);
+  const auto keymap = ei_device_keyboard_get_keymap(device);
+  const bool loaded = keymap && ei_keymap_get_type(keymap) == EI_KEYMAP_TYPE_XKB &&
+                      m_keyState->init(ei_keymap_get_fd(keymap), ei_keymap_get_size(keymap));
+  if (!loaded) {
+    if (!m_isPrimary)
+      LOG_WARN("ei: secondary keyboard has no XKB keymap, using default");
+    else
+      LOG_WARN("ei: primary keyboard has no XKB keymap, using default");
+    m_keyState->initDefaultKeymap();
+  } else if (!m_isPrimary && m_usingFallbackKeymap)
+    LOG_INFO("ei: secondary keyboard XKB keymap restored");
+  m_usingFallbackKeymap = !loaded;
+  m_keyState->updateKeyMap();
+  if (!m_isPrimary && m_emulation.ready(device))
+    keyboardReady();
+}
+
 void EiComputer::addDevice(struct ei_device *device)
 {
-  LOG_DEBUG("adding device %s", ei_device_get_name(device));
-
+  LOG_DEBUG("ei: adding device");
   // Noteworthy: EI in principle supports multiple devices with multiple
   // capabilities, so there may be more than one logical pointer (or even
   // multiple seats). Supporting this is ... tricky so for now we go the easy
@@ -620,25 +640,8 @@ void EiComputer::addDevice(struct ei_device *device)
     m_eiPointer = ei_device_ref(device);
   }
 
-  if (!m_eiKeyboard && ei_device_has_capability(device, EI_DEVICE_CAP_KEYBOARD)) {
-    m_eiKeyboard = ei_device_ref(device);
-
-    if (auto keymap = ei_device_keyboard_get_keymap(device);
-        keymap && ei_keymap_get_type(keymap) == EI_KEYMAP_TYPE_XKB) {
-      int fd = ei_keymap_get_fd(keymap);
-      size_t len = ei_keymap_get_size(keymap);
-      m_keyState->init(fd, len);
-    } else {
-      // We rely on the EIS implementation to give us a keymap, otherwise we
-      // really have no idea what a keycode means (other than it's linux/input.h
-      // code) Where the EIS implementation does not tell us, we just default to
-      // whatever libxkbcommon thinks is default. At least this way we can
-      // influence with env vars what we get
-      LOG_WARN("keyboard device %s does not have a keymap, we are guessing", ei_device_get_name(device));
-      m_keyState->initDefaultKeymap();
-    }
-    m_keyState->updateKeyMap();
-  }
+  if (!m_eiKeyboard && ei_device_has_capability(device, EI_DEVICE_CAP_KEYBOARD))
+    bindKeyboard(device);
 
   if (!m_eiAbs && ei_device_has_capability(device, EI_DEVICE_CAP_POINTER_ABSOLUTE) &&
       ei_device_has_capability(device, EI_DEVICE_CAP_BUTTON) &&
@@ -653,28 +656,26 @@ void EiComputer::addDevice(struct ei_device *device)
 
 void EiComputer::removeDevice(struct ei_device *device)
 {
-  LOG_DEBUG("removing device %s", ei_device_get_name(device));
-
-  bool wasTracked = false;
-  if (device == m_eiPointer) {
-    m_eiPointer = ei_device_unref(m_eiPointer);
-    wasTracked = true;
-  }
-  if (device == m_eiKeyboard) {
-    m_eiKeyboard = ei_device_unref(m_eiKeyboard);
-    wasTracked = true;
-  }
-  if (device == m_eiAbs) {
-    m_eiAbs = ei_device_unref(m_eiAbs);
-    wasTracked = true;
-  }
-
-  if (wasTracked) {
-    m_isEmulating = false;
+  LOG_DEBUG("ei: removing device");
+  m_emulation.suspend(device);
+  if (!m_emulation.active())
     cancelIdleEmulationTimer();
-    // same as for a paused device: no release events follow a removal
+  if (device == m_eiPointer || device == m_eiAbs)
     updateButtons();
+
+  // The same device can hold one reference for each selected capability.
+  const bool lostKeyboard = device == m_eiKeyboard;
+  if (device == m_eiPointer)
+    m_eiPointer = ei_device_unref(m_eiPointer);
+  if (lostKeyboard) {
+    m_eiKeyboard = ei_device_unref(m_eiKeyboard);
+    if (!m_isPrimary) {
+      m_keyboardUnavailable = true;
+      LOG_WARN("ei: secondary keyboard removed");
+    }
   }
+  if (device == m_eiAbs)
+    m_eiAbs = ei_device_unref(m_eiAbs);
 
   delete static_cast<ScrollRemainder *>(ei_device_get_user_data(device));
   ei_device_set_user_data(device, nullptr);
@@ -688,6 +689,16 @@ void EiComputer::removeDevice(struct ei_device *device)
     }
   }
 
+  if (lostKeyboard && !m_isPrimary) {
+    // A compositor may advertise the next keymap device before removing
+    // the old one. The replacement may already have delivered RESUMED.
+    for (auto *candidate : m_eiDevices) {
+      if (ei_device_has_capability(candidate, EI_DEVICE_CAP_KEYBOARD)) {
+        bindKeyboard(candidate);
+        break;
+      }
+    }
+  }
   updateShape();
 }
 
@@ -946,6 +957,8 @@ void EiComputer::handlePortalSessionClosed()
   // Portal may or may not EI_EVENT_DISCONNECT us before sending the DBus Closed
   // signal. Let's clean up either way.
   LOG_DEBUG("eis handling portal session closed");
+  if (!m_isPrimary && m_eiKeyboard)
+    LOG_WARN("ei: secondary keyboard removed");
   cleanupEi();
   initEi();
 }
@@ -975,7 +988,9 @@ void EiComputer::handleSystemEvent(const Event &)
             m_eiSeat, EI_DEVICE_CAP_POINTER, EI_DEVICE_CAP_POINTER_ABSOLUTE, EI_DEVICE_CAP_KEYBOARD,
             EI_DEVICE_CAP_BUTTON, EI_DEVICE_CAP_SCROLL, nullptr
         );
-        LOG_DEBUG("ei: using seat %s", ei_seat_get_name(m_eiSeat));
+        if (!m_isPrimary && !ei_seat_has_capability(m_eiSeat, EI_DEVICE_CAP_KEYBOARD))
+          keyboardUnavailable();
+        LOG_DEBUG("ei: using seat");
         // we don't care about touch
       }
       break;
@@ -983,7 +998,7 @@ void EiComputer::handleSystemEvent(const Event &)
       if (seat == m_eiSeat) {
         addDevice(device);
       } else {
-        LOG_INFO("seat %s is ignored", ei_seat_get_name(m_eiSeat));
+        LOG_INFO("ei: ignoring additional seat");
       }
       break;
     case EI_EVENT_DEVICE_REMOVED:
@@ -1014,17 +1029,21 @@ void EiComputer::handleSystemEvent(const Event &)
       this->handlePortalSessionClosed();
       break;
     case EI_EVENT_DEVICE_PAUSED:
-      LOG_DEBUG("device %s is paused", ei_device_get_name(device));
-      m_isEmulating = false;
-      // a paused device is reset to neutral by the EIS side and sends no
-      // further events, so the releases for held buttons never arrive
-      updateButtons();
-      cancelIdleEmulationTimer();
+      if (m_emulation.suspend(device) && device == m_eiKeyboard) {
+        m_keyboardUnavailable = true;
+        LOG_INFO("ei: secondary keyboard paused");
+      }
+      if (device == m_eiPointer || device == m_eiAbs)
+        updateButtons();
+      if (!m_emulation.active())
+        cancelIdleEmulationTimer();
       break;
     case EI_EVENT_DEVICE_RESUMED:
-      LOG_DEBUG("device %s is resumed", ei_device_get_name(device));
-      if (!m_isPrimary && m_isOnComputer) {
-        ensureEmulating();
+      if (!m_isPrimary && seat == m_eiSeat && m_emulation.resume(device)) {
+        if (device == m_eiKeyboard)
+          keyboardReady();
+        if (m_isOnComputer && (device == m_eiPointer || device == m_eiKeyboard || device == m_eiAbs))
+          ensureEmulating(device);
       }
       break;
     case EI_EVENT_KEYBOARD_MODIFIERS:
@@ -1036,10 +1055,10 @@ void EiComputer::handleSystemEvent(const Event &)
     case EI_EVENT_FRAME:
       break;
     case EI_EVENT_DEVICE_START_EMULATING:
-      LOG_DEBUG("device %s started emulating", ei_device_get_name(device));
+      LOG_DEBUG("ei: device started emulating");
       break;
     case EI_EVENT_DEVICE_STOP_EMULATING:
-      LOG_DEBUG("device %s stopped emulating", ei_device_get_name(device));
+      LOG_DEBUG("ei: device stopped emulating");
       break;
     case EI_EVENT_KEYBOARD_KEY:
       onKeyEvent(event);

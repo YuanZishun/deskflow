@@ -12,6 +12,7 @@ ColumnLayout {
     required property var backend
     required property bool settings
     signal manualRequested()
+    signal debugRequested()
     signal navigate(string page)
     readonly property bool narrow: width < 470
     spacing: 22
@@ -25,9 +26,21 @@ ColumnLayout {
             text: page.settings ? qsTr("偏好设置") : qsTr("连接诊断")
         }
         DfButton {
+            objectName: "openDebugLog"
+            visible: !page.settings && !!page.backend.debugLog
+            compact: page.narrow
+            text: qsTr("调试日志")
+            Accessible.description: Qt.platform.os === "osx" ? "⌘⇧L" : "Ctrl+Shift+L"
+            ToolTip.text: Accessible.description
+            ToolTip.visible: hovered
+            onClicked: page.debugRequested()
+        }
+        DfButton {
+            objectName: "refreshDiagnostics"
             visible: !page.settings
+            compact: page.narrow
             text: qsTr("重新检测")
-            glyph: "refresh"
+            glyph: page.narrow ? "" : "refresh"
             onClicked: page.backend.diagnose()
         }
     }
@@ -66,6 +79,52 @@ ColumnLayout {
         visible: !page.settings
         backend: page.backend
         onManualRequested: page.manualRequested()
+    }
+
+    component CheckResult: ColumnLayout {
+        id: check
+
+        required property string key
+        required property string label
+        required property string report
+        required property string hint
+        Layout.fillWidth: true
+        spacing: 6
+        DfText { text: check.label; font.weight: Font.DemiBold }
+        DfText {
+            objectName: check.key + "Status"
+            Layout.fillWidth: true
+            text: check.report || qsTr("暂无检测结果")
+            wrapMode: Text.Wrap
+            color: Theme.muted
+            font.pixelSize: 13
+            lineHeight: 1.3
+        }
+        DfText {
+            objectName: check.key + "Hint"
+            Layout.fillWidth: true
+            visible: !!text
+            text: check.hint
+            wrapMode: Text.Wrap
+            color: Theme.dark ? "#ffce78" : "#955200"
+            font.pixelSize: 13
+            lineHeight: 1.3
+        }
+    }
+
+    CheckResult {
+        visible: !page.settings
+        key: "firewall"
+        label: qsTr("防火墙")
+        report: page.backend.firewallStatus || ""
+        hint: page.backend.firewallHint || ""
+    }
+    CheckResult {
+        visible: !page.settings
+        key: "keyboard"
+        label: qsTr("键盘输入")
+        report: page.backend.keyboardStatus || ""
+        hint: page.backend.keyboardHint || ""
     }
 
     GridLayout {
@@ -241,6 +300,16 @@ ColumnLayout {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             color: Theme.muted
+        }
+        DfText {
+            objectName: "lanTroubleshooting"
+            visible: !page.settings
+            Layout.fillWidth: true
+            font.pixelSize: 13
+            lineHeight: 1.35
+            wrapMode: Text.Wrap
+            color: Theme.muted
+            text: qsTr("找不到设备时，先在「手动连接」中输入对方首页的局域网 IP。若仍无法连接，请检查双方的网络权限和防火墙规则。\n即使使用同一路由器，访客网络或 AP 隔离也可能阻止设备互访。DeskLink 无云中继，若双方互相隔离，请换到允许互访的局域网。")
         }
         RowLayout {
             Layout.fillWidth: true

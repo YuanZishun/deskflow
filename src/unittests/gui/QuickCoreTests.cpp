@@ -4,20 +4,24 @@
  * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
  */
 
+#include "deskflow/ipc/InputFallback.h"
 #include "deskflow/ipc/ParentControl.h"
 #include "gui/core/CoreProcess.h"
 
 #include <QApplication>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextStream>
 #include <QUuid>
 
 using deskflow::core::ConnectionRefusal;
 using deskflow::core::ConnectionState;
 using deskflow::core::ProcessState;
+using deskflow::core::ipc::InputFallback;
 using deskflow::gui::CoreProcess;
 
 namespace {
@@ -26,6 +30,14 @@ namespace {
 // backend or opens the production IPC socket, and exits on a bounded timeout.
 int fixture(const QString &role)
 {
+  if (qEnvironmentVariableIsSet("DESKFLOW_TEST_FALLBACK")) {
+    const auto hint = qgetenv(InputFallback::environment);
+    const bool correct = qgetenv("DESKFLOW_TEST_FALLBACK") == "on"
+                             ? role == "client" && InputFallback::decode(hint) == 49153
+                             : hint.isNull();
+    QTextStream(stdout) << (correct ? "fallback scope OK" : "fallback scope mismatch") << Qt::endl;
+    return correct ? 0 : 25;
+  }
   if (qEnvironmentVariableIsSet("DESKFLOW_TEST_IDLE")) {
     QTimer::singleShot(10000, QCoreApplication::instance(), &QCoreApplication::quit);
     return QCoreApplication::exec();
@@ -146,6 +158,66 @@ private Q_SLOTS:
     QCOMPARE(core.connectionState(), ConnectionState::Disconnected);
     QCOMPARE(finished.count(), 1);
     QCOMPARE(finished.first().first().toInt(), 0);
+  }
+
+  void fallbackValidation()
+  {
+    const auto valid = InputFallback::encode(49153);
+    const auto prefix = valid.left(valid.lastIndexOf(':') + 1);
+    QCOMPARE(InputFallback::decode(valid), 49153);
+    QCOMPARE(InputFallback::decode(InputFallback::encode(65535)), 65535);
+    QVERIFY(!InputFallback::decode(QByteArray()));
+    QVERIFY(!InputFallback::decode("v1:other-build:49153"));
+    for (const auto *invalid :
+         {"0", "1023", "65536", " +12345", "49153 ", "049153", "-1", "49153\n", "49153,49154", "127.0.0.1:49153"})
+      QVERIFY(!InputFallback::decode(prefix + invalid));
+  }
+
+  void fallbackEnvironment_data()
+  {
+    QTest::addColumn<QString>("scenario");
+    for (auto name : {"paired", "manual", "classic", "server", "reselected", "differentHost", "noTls", "noChecks"})
+      QTest::newRow(name) << QString::fromLatin1(name);
+  }
+
+  void fallbackEnvironment()
+  {
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_LINUX) && !defined(Q_OS_WIN)
+    QSKIP("This platform does not support desktop control");
+#endif
+    QFETCH(QString, scenario);
+    const bool paired = scenario == "paired";
+    const QString remote = "paired.local";
+    Settings::setValue(Settings::Client::RemoteHost, remote);
+    Settings::setValue(Settings::Security::TlsEnabled, scenario != "noTls");
+    Settings::setValue(Settings::Security::CheckPeers, scenario != "noChecks");
+    const auto cleanup = qScopeGuard([] {
+      qunsetenv("DESKFLOW_TEST_FALLBACK");
+      qunsetenv(InputFallback::environment);
+      Settings::setValue(Settings::Security::TlsEnabled, true);
+      Settings::setValue(Settings::Security::CheckPeers, true);
+      Settings::setValue(Settings::Client::RemoteHost);
+    });
+    // A valid-looking inherited value must never be forwarded.
+    qputenv(InputFallback::environment, InputFallback::encode(49154));
+    qputenv("DESKFLOW_TEST_FALLBACK", paired ? "on" : "off");
+    ServerConfig config;
+    CoreProcess core(config, QCoreApplication::applicationFilePath(), m_endpoint);
+    if (scenario != "classic")
+      core.enableDesktopControl();
+    core.setMode(scenario == "server" ? Settings::Server : Settings::Client);
+    core.setAddress(scenario == "differentHost" ? QStringLiteral("other.local") : remote);
+    if (scenario != "manual")
+      core.setInputFallbackPort(49153);
+    if (scenario == "reselected")
+      core.setAddress(remote);
+    QSignalSpy log(&core, &CoreProcess::logLine);
+    core.start();
+    QTRY_VERIFY(!log.isEmpty());
+    QCOMPARE(log.first().first().toString(), "fallback scope OK");
+    core.cleanup();
+    QCOMPARE(Settings::value(Settings::Client::RemoteHost).toString(), remote);
+    QCOMPARE(qgetenv(InputFallback::environment), InputFallback::encode(49154));
   }
 
   void parentControl()

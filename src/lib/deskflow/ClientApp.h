@@ -93,6 +93,7 @@ private:
   Client *m_client = nullptr;
   deskflow::Computer *m_clientComputer = nullptr;
   QList<NetworkAddress> m_serverAddresses;
+  quint16 m_inputFallbackPort = 0;
   size_t m_currentServerIndex = 0;
   size_t m_lastServerAddressIndex = 0;
   uint m_retryCount = 0;
