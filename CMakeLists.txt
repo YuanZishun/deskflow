@@ -82,6 +82,19 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.git)
   endif()
 endif()
 
+# A DeskLink release is built both from a Git checkout and from a source
+# snapshot without .git. Keep a four-part version for IPC and RPM upgrades.
+set(DESKLINK_RELEASE_VERSION "" CACHE STRING "DeskLink release version (X.Y.Z), empty for development builds")
+if(BUILD_QUICK_UI AND NOT "${DESKLINK_RELEASE_VERSION}" STREQUAL "")
+  if(NOT "${DESKLINK_RELEASE_VERSION}" MATCHES "^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$")
+    message(FATAL_ERROR "DESKLINK_RELEASE_VERSION must be X.Y.Z with no leading zeros")
+  endif()
+  set(DESKFLOW_VERSION_MAJOR "${CMAKE_MATCH_1}")
+  set(DESKFLOW_VERSION_MINOR "${CMAKE_MATCH_2}")
+  set(DESKFLOW_VERSION_PATCH "${CMAKE_MATCH_3}")
+  set(DESKFLOW_VERSION_TWEAK 0)
+endif()
+
 #generate vcpkg file if needed
 if(WIN32)
     if(VCPKG_QT)

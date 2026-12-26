@@ -76,6 +76,7 @@ fi
 cmake -G Ninja -S "$root" -B "$build" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
   -DBUILD_QUICK_UI=ON -DBUILD_OSX_BUNDLE=ON -DBUILD_INSTALLER=ON \
+  -DDESKLINK_RELEASE_VERSION:STRING="${DESKLINK_RELEASE_VERSION:-}" \
   -DBUILD_TESTS=ON -DSKIP_BUILD_TESTS=ON -DAPPLE_CODESIGN_DEV= \
   -DCMAKE_PREFIX_PATH="$qt" -DOPENSSL_ROOT_DIR="$ssl" \
   -DDEPLOYQT:FILEPATH="$deploy/bin/macdeployqt" "${opts[@]}"
@@ -111,5 +112,5 @@ DESKFLOW_QUICK_SMOKE_TEST=1 /bin/zsh "$root/deploy/mac/package-quick-test.zsh" \
   /usr/bin/shasum -a 256 "$base.zip" > "$base.zip.sha256"
   /usr/bin/shasum -a 256 -c "$base.zip.sha256"
 )
-python3 -B "$root/deploy/quick/publish-preview.py" "$out" --platform macos --check
+python3 -B "$root/deploy/quick/release.py" "$out" --platform macos --check
 print -- "Verified QA package: $out/$base.zip"

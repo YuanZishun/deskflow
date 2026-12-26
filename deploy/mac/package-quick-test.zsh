@@ -22,14 +22,18 @@ private_files="$(find "$app" \( -iname '*.pem' -o -iname '*.key' -o -iname '*.p1
 /usr/bin/codesign --verify --deep --strict "$app"
 stage="$(mktemp -d "${TMPDIR:-/private/tmp}/deskflow-check.XXXXXXXX")"
 package="$stage/DeskLink"
-mkdir -p "$package/投送样本/子目录" "$package/投送样本/空文件夹"
+mkdir -p "$package"
 /usr/bin/ditto "$app" "$package/DeskLink.app"
-cp "$root/../../docs/dev/QtQuick-Two-Macs.md" "$package/双机验收.md"
-printf 'DeskLink · A → B\n中文路径 · 12345\n' > "$package/投送样本/子目录/校验.txt"
-for i in {1..320}; do
-  printf '%03d  DeskLink  ·  翻页与定向按键测试  ·  ABC 123\n' "$i"
-done > "$package/投送样本/翻页测试.txt"
-: > "$package/投送样本/空文件.txt"
+if [[ -z "${DESKLINK_RELEASE_VERSION:-}" ]]; then
+  # Keep the test fixtures out of the installer distributed to users.
+  mkdir -p "$package/投送样本/子目录" "$package/投送样本/空文件夹"
+  cp "$root/../../docs/dev/QtQuick-Two-Macs.md" "$package/双机验收.md"
+  printf 'DeskLink · A → B\n中文路径 · 12345\n' > "$package/投送样本/子目录/校验.txt"
+  for i in {1..320}; do
+    printf '%03d  DeskLink  ·  翻页与定向按键测试  ·  ABC 123\n' "$i"
+  done > "$package/投送样本/翻页测试.txt"
+  : > "$package/投送样本/空文件.txt"
+fi
 # Preserve the bundle's signed files, but keep resource-fork sidecars and
 # build-host attributes out of the public ZIP and its executable directory.
 /usr/bin/ditto -c -k --norsrc --noextattr --noacl --keepParent "$package" "$stage/package.zip"
@@ -47,11 +51,20 @@ check_plist CFBundleDisplayName DeskLink
 check_plist CFBundleIdentifier org.deskflow.quick
 check_plist CFBundleExecutable Deskflow
 check_plist CFBundleIconFile DeskLink.icns
+if [[ -n "${DESKLINK_RELEASE_VERSION:-}" ]]; then
+  check_plist CFBundleShortVersionString "$DESKLINK_RELEASE_VERSION"
+  check_plist CFBundleVersion "$DESKLINK_RELEASE_VERSION"
+  check_plist CFBundleLongVersionString "$DESKLINK_RELEASE_VERSION"
+fi
 check_plist NSBonjourServices.0 _deskflow-q._tcp
 [[ -n "$(/usr/bin/plutil -extract NSLocalNetworkUsageDescription raw -o - "$plist")" ]] || fail "Missing network usage description."
 /usr/bin/cmp "$root/../../src/apps/res/DeskLink.icns" "$contents/Resources/DeskLink.icns"
-/usr/bin/cmp "$root/../../docs/dev/QtQuick-Two-Macs.md" "$unpacked/双机验收.md"
-/usr/bin/diff -r "$package/投送样本" "$unpacked/投送样本"
+if [[ -z "${DESKLINK_RELEASE_VERSION:-}" ]]; then
+  /usr/bin/cmp "$root/../../docs/dev/QtQuick-Two-Macs.md" "$unpacked/双机验收.md"
+  /usr/bin/diff -r "$package/投送样本" "$unpacked/投送样本"
+else
+  [[ ! -e "$unpacked/双机验收.md" && ! -e "$unpacked/投送样本" ]] || fail "Unexpected QA fixtures."
+fi
 if [[ "${DESKFLOW_QUICK_SMOKE_TEST:-0}" == 1 ]]; then
   for file in Resources/{LICENSE,LICENSE_EXCEPTION,LICENSE_MBEDTLS,qt.conf} \
       PlugIns/{platforms/libqcocoa,imageformats/libqsvg}.dylib \
@@ -77,8 +90,12 @@ if [[ "${DESKFLOW_QUICK_SMOKE_TEST:-0}" == 1 ]]; then
   mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
   export PATH=/usr/bin:/bin:/usr/sbin:/sbin QT_QPA_PLATFORM=cocoa QT_QUICK_BACKEND=software
   unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH
-  "$contents/MacOS/Deskflow" --version
-  "$contents/MacOS/deskflow-core" --version
+  "$contents/MacOS/Deskflow" --version | tee "$stage/gui-version.txt"
+  "$contents/MacOS/deskflow-core" --version | tee "$stage/core-version.txt"
+  if [[ -n "${DESKLINK_RELEASE_VERSION:-}" ]]; then
+    grep -Fxq "DeskLink: $DESKLINK_RELEASE_VERSION" "$stage/gui-version.txt" || fail "Wrong DeskLink version."
+    grep -Fq "deskflow-core v$DESKLINK_RELEASE_VERSION, protocol v" "$stage/core-version.txt" || fail "Wrong core version."
+  fi
   "$contents/MacOS/Deskflow" --help > "$stage/help.txt"
   grep -Fq -- '--widgets' "$stage/help.txt" || fail "Missing classic interface option."
   grep -Fq 'default: Qt Quick' "$stage/help.txt" || fail "Unexpected default interface."

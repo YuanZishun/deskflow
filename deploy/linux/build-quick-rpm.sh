@@ -92,6 +92,7 @@ compile() {
   cmake -S "$source" -B "$build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_INSTALLER=ON -DBUILD_TESTS=ON -DSKIP_BUILD_TESTS=ON \
     -DBUILD_QUICK_UI=ON -DDESKFLOW_QUICK_RPM=ON -DCMAKE_INSTALL_PREFIX=/usr \
+    -DDESKLINK_RELEASE_VERSION:STRING="${DESKLINK_RELEASE_VERSION:-}" \
     -DDESKFLOW_RPM_RELEASE="${DESKFLOW_RPM_RELEASE:-1}" \
     -DCMAKE_INSTALL_BINDIR=libexec/deskflow-quick -DCMAKE_INSTALL_DATADIR=share/deskflow-quick \
     -DCMAKE_INSTALL_MANDIR=share/deskflow-quick/man -DCMAKE_INSTALL_DOCDIR=share/doc/deskflow-quick \
@@ -110,6 +111,10 @@ package() {
   [[ ${#rpms[@]} == 1 && -f ${rpms[0]} ]] || die "Expected one Quick RPM"
   local rpm=${rpms[0]} name=${rpms[0]##*/}
   [[ $(rpm -qp --qf '%{NAME}:%{ARCH}' "$rpm") == "deskflow-quick:$arch" ]] || die "Unexpected package or architecture"
+  if [[ -n ${DESKLINK_RELEASE_VERSION:-} ]]; then
+    [[ $(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$rpm") == "$DESKLINK_RELEASE_VERSION.0-${DESKFLOW_RPM_RELEASE:-1}.fc$release" ]] \
+      || die "Unexpected RPM version or release"
+  fi
   rpm -qpl "$rpm" > "$tmp/contents"
   for path in /usr/bin/deskflow-quick /usr/libexec/deskflow-quick/{deskflow,deskflow-core} \
     /usr/share/applications/org.deskflow.quick.desktop /usr/share/icons/hicolor/scalable/apps/org.deskflow.quick.svg; do
@@ -133,8 +138,13 @@ smoke() {
   grep -Fxq 'Icon=org.deskflow.quick' /usr/share/applications/org.deskflow.quick.desktop
   [[ -s /usr/share/icons/hicolor/scalable/apps/org.deskflow.quick.svg ]]
   [[ -d /usr/libexec/deskflow-quick/translations ]]
-  /usr/libexec/deskflow-quick/deskflow-core --version
+  /usr/libexec/deskflow-quick/deskflow-core --version | tee "$tmp/core-version.txt"
+  /usr/bin/deskflow-quick --version | tee "$tmp/gui-version.txt"
   /usr/bin/deskflow-quick --widgets --version
+  if [[ -n ${DESKLINK_RELEASE_VERSION:-} ]]; then
+    grep -Fxq "DeskLink: $DESKLINK_RELEASE_VERSION" "$tmp/gui-version.txt" || die "Wrong DeskLink version"
+    grep -Fq "deskflow-core v$DESKLINK_RELEASE_VERSION, protocol v" "$tmp/core-version.txt" || die "Wrong core version"
+  fi
   timeout 30s /usr/bin/deskflow-quick --quick-smoke-test
   echo "Installed DeskLink RPM verified in $tag"
 }
@@ -142,7 +152,7 @@ smoke() {
 container_run() {
   target "$1" "$2"
   local image=${FEDORA_IMAGE:-registry.fedoraproject.org/fedora:$release}
-  local -a run=(create --platform "linux/$platform")
+  local -a run=(create --platform "linux/$platform" -e "DESKLINK_RELEASE_VERSION=${DESKLINK_RELEASE_VERSION:-}")
   if ! command -v "$engine" >/dev/null; then engine=podman; fi
   command -v "$engine" >/dev/null || die "Install Docker or Podman"
   snapshot
