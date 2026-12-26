@@ -11,13 +11,13 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: quick-packages-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   macos:
     name: macOS 15+ · Apple Silicon
+    # A queued Apple runner must not delay Fedora updates on a newer push.
+    concurrency:
+      group: desklink-macos-${{ github.ref }}
+      cancel-in-progress: true
     # The SDK host is independent of CMAKE_OSX_DEPLOYMENT_TARGET (15.0).
     runs-on: macos-15
     timeout-minutes: 40
@@ -71,6 +71,9 @@ jobs:
 
   fedora:
     name: Fedora ${{ matrix.release }} · ${{ matrix.arch }}
+    concurrency:
+      group: desklink-fedora-${{ matrix.release }}-${{ matrix.arch }}-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:

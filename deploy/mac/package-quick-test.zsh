@@ -30,7 +30,9 @@ for i in {1..320}; do
   printf '%03d  DeskLink  ·  翻页与定向按键测试  ·  ABC 123\n' "$i"
 done > "$package/投送样本/翻页测试.txt"
 : > "$package/投送样本/空文件.txt"
-/usr/bin/ditto -c -k --keepParent "$package" "$stage/package.zip"
+# Preserve the bundle's signed files, but keep resource-fork sidecars and
+# build-host attributes out of the public ZIP and its executable directory.
+/usr/bin/ditto -c -k --norsrc --noextattr --noacl --keepParent "$package" "$stage/package.zip"
 /usr/bin/ditto -x -k "$stage/package.zip" "$stage/check"
 unpacked="$stage/check/DeskLink"
 contents="$unpacked/DeskLink.app/Contents"

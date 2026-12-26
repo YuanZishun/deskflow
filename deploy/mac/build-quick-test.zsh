@@ -111,4 +111,5 @@ DESKFLOW_QUICK_SMOKE_TEST=1 /bin/zsh "$root/deploy/mac/package-quick-test.zsh" \
   /usr/bin/shasum -a 256 "$base.zip" > "$base.zip.sha256"
   /usr/bin/shasum -a 256 -c "$base.zip.sha256"
 )
+python3 -B "$root/deploy/quick/publish-preview.py" "$out" --platform macos --check
 print -- "Verified QA package: $out/$base.zip"

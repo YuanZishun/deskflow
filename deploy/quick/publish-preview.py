@@ -101,7 +101,8 @@ def artifacts(folder, selected):
 
 
 def asset_name(key, row):
-    suffix = f"{row['sha'][:12]}-{row['run']}.{row['attempt']}-{row['digest'][:12]}"
+    origin = f"{row['run']}.{row['attempt']}" if row["run"] else "local"
+    suffix = f"{row['sha'][:12]}-{origin}-{row['digest'][:12]}"
     if key == "macos":
         return f"DeskLink-macOS-arm64-{suffix}.zip"
     return f"deskflow-quick-{suffix}.{key.replace('-', '.')}.rpm"
@@ -124,8 +125,9 @@ def body(state):
             continue
         sha, run, attempt = item["sha"], item["run"], item["attempt"]
         url = f"{WEB}/releases/download/{TAG}/{asset_name(key, item)}"
+        source = f"[#{run}.{attempt}]({WEB}/actions/runs/{run}/attempts/{attempt})" if run else "本机构建并验证"
         lines.append(f"| {label} | [下载]({url}) | [校验文件]({url}.sha256) | "
-                     f"[`{sha[:12]}`]({WEB}/commit/{sha}) | [#{run}.{attempt}]({WEB}/actions/runs/{run}/attempts/{attempt}) |")
+                     f"[`{sha[:12]}`]({WEB}/commit/{sha}) | {source} |")
     lines.extend([
         "",
         "- Fedora 用户请用 `rpm -E %fedora` 和 `uname -m` 查看系统版本与架构，下载两者都匹配的 RPM。",
@@ -226,7 +228,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, nargs="?", default=Path("artifacts"))
     parser.add_argument("--platform", choices=PLATFORMS, action="append")
+    parser.add_argument("--check", action="store_true", help="Validate installers offline without publishing")
     args = parser.parse_args()
+    if args.check:
+        for key, (path, digest) in artifacts(args.directory, args.platform).items():
+            print(f"{key}  {digest}  {path.name}")
+        return
     env = os.environ
     require(env.get("GITHUB_REPOSITORY") == REPO and env.get("GITHUB_REF") == "refs/heads/" + BRANCH,
             "Not the DeskLink preview branch")

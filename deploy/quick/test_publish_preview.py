@@ -114,6 +114,17 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Newer"):
             self.publish(run=99)
 
+    def test_local_mac_is_distinct_and_replaced_by_ci(self):
+        self.publish()
+        state = preview.existing(self.api)[1]
+        state["packages"]["macos"] = {"sha": self.api.head, "run": 0, "attempt": 1, "digest": "a" * 64}
+        self.api.release["body"] = preview.body(state)
+        self.assertIn("-local-", self.api.release["body"])
+        self.assertNotIn("/runs/0/", self.api.release["body"])
+        self.publish("macos")
+        self.assertNotIn("-local-", self.api.release["body"])
+        self.assertEqual(preview.existing(self.api)[1]["packages"]["macos"]["run"], 100)
+
     def test_remote_safety(self):
         self.api.tag = self.api.head
         with self.assertRaisesRegex(RuntimeError, "existing tag"):
