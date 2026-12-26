@@ -21,7 +21,8 @@ inline QString macQuickProfilePath(const QString &executableDir, const QString &
 {
   const QDir package(QDir::cleanPath(executableDir + "/../../.."));
   const QFileInfo legacy(package.filePath("TestProfile"));
-  if (package.dirName() == "Deskflow-Quick" && legacy.isDir() && !legacy.isSymLink() && legacy.ownerId() == geteuid() &&
+  if ((package.dirName() == "Deskflow-Quick" || package.dirName() == "DeskLink") && legacy.isDir() &&
+      !legacy.isSymLink() && legacy.ownerId() == geteuid() &&
       !(legacy.permissions() & (QFileDevice::WriteGroup | QFileDevice::WriteOther)) &&
       QFileInfo(legacy.filePath() + "/config/Deskflow/Deskflow.conf").isFile())
     return legacy.filePath();

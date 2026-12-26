@@ -19,11 +19,27 @@ elseif(BUILD_OSX_BUNDLE)
   #setup our bundle plist file
   set(BUNDLE_EXECUTABLE_NAME "${target}")
   set(BUNDLE_BUNDLE_NAME "${target}")
-  set(BUNDLE_DISPLAY_NAME "${target}")
   set(BUNDLE_GUI_IDENTIFIER "${CMAKE_PROJECT_REV_FQDN}")
   set(BUNDLE_ICON_FILE ${target}.icns)
   set(BUNDLE_INFO_STRING "${CMAKE_PROJECT_DESCRIPTION}")
   set(BUNDLE_COPYRIGHT "${CMAKE_PROJECT_COPYRIGHT}")
+  set(BUNDLE_NETWORK_DESCRIPTION "This app uses local network permissions for communication between a Deskflow server and clients.")
+  set(BUNDLE_QUICK_METADATA "")
+  if(BUILD_QUICK_UI)
+    # Keep the executable and settings names shared with the classic fallback.
+    set(BUNDLE_BUNDLE_NAME "DeskLink")
+    set(BUNDLE_GUI_IDENTIFIER "org.deskflow.quick")
+    set(BUNDLE_ICON_FILE "DeskLink.icns")
+    set(BUNDLE_INFO_STRING "DeskLink is an unofficial interface for Deskflow.")
+    set(BUNDLE_NETWORK_DESCRIPTION "DeskLink uses your local network to discover and pair computers, share a keyboard and mouse, and transfer clipboard content and files.")
+    set(BUNDLE_QUICK_METADATA [=[
+	<key>CFBundleDisplayName</key>
+	<string>DeskLink</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_deskflow-q._tcp</string>
+	</array>]=])
+  endif()
 
   configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/../res/deskflow.plist.in
@@ -31,7 +47,7 @@ elseif(BUILD_OSX_BUNDLE)
     @ONLY
   )
 
-  set(platform_extra ../res/Deskflow.icns)
+  set(platform_extra ../res/${BUNDLE_ICON_FILE})
   set_source_files_properties(${platform_extra} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 endif()
 

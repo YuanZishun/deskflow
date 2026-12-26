@@ -9,6 +9,7 @@
 #include <QNetworkDatagram>
 #include <QSignalSpy>
 #include <QTest>
+#include <algorithm>
 
 namespace deskflow::gui {
 
@@ -23,6 +24,13 @@ class DiscoveryTests : public QObject
     QNetworkDatagram result(message, QHostAddress(QStringLiteral("239.255.24.80")), 0);
     result.setSender(source, 0);
     return result;
+  }
+
+public:
+  static bool startCheck(Discovery &discovery)
+  {
+    // Do not share the production port with a running app during LAN tests.
+    return discovery.startOnPort("DeskLink-Test", 49153, 49154);
   }
 
 private Q_SLOTS:
@@ -128,6 +136,58 @@ private Q_SLOTS:
     QCOMPARE(spy.count(), 1);
   }
 
+  void directedAnnouncements()
+  {
+    Discovery d;
+    d.m_interfaces = {m_loopback};
+    const QByteArray prefix = "Deskflow/1 " + QByteArray(32, 'b') + " ";
+    auto announcement = datagram(prefix + "peer 41000 desk");
+    announcement.setDestination(QHostAddress("192.0.2.11"), 0);
+    QVERIFY(!d.receive(announcement));
+    announcement.setDestination(QHostAddress::LocalHost, 0);
+    QVERIFY(d.receive(announcement));
+    announcement.setData(prefix + "gone");
+    QVERIFY(!d.receive(announcement));
+    QCOMPARE(d.nearby().size(), 1);
+    QVERIFY(d.receive(datagram(prefix + "gone")));
+  }
+
+  void dnsServiceCandidates()
+  {
+    Discovery d;
+    d.m_id = QByteArray(32, 'a');
+    d.m_lan = d.m_interfaces = {m_loopback};
+    const uint index = m_loopback.index();
+    const QByteArray id(32, 'b');
+    const QHostAddress other("127.0.0.2");
+    QSignalSpy changes(&d, &Discovery::changed);
+    d.serviceFound(id, "remote", other, 41002, index + 1);
+    d.serviceFound(id, "remote", QHostAddress::LocalHost, 41002, index);
+    d.serviceFound(id, "remote", QHostAddress("192.0.2.1"), 41002, index);
+    d.serviceFound(id, "remote", other, 0, index);
+    d.serviceFound(id, "bad name", other, 41002, index);
+    d.serviceFound(d.m_id, "remote", other, 41002, index);
+    QVERIFY(d.nearby().isEmpty());
+
+    // Some systems configure a /32 loopback. Use the shared cache directly there.
+    if (other.isInSubnet(
+            m_loopback.addressEntries().first().ip(), m_loopback.addressEntries().first().prefixLength()
+        )) {
+      d.serviceFound(id, "remote", other, 41002, index);
+      QCOMPARE(changes.count(), 1);
+      QCOMPARE(d.nearby().first().toMap().value("paired"), QVariant(false));
+      QCOMPARE(d.nearby().first().toMap().value("host").toString(), other.toString());
+    } else {
+      QVERIFY(d.remember(id, "remote", other, 41002, index));
+    }
+    QVERIFY(!d.remember(id, "remote", other, 41002));
+    QCOMPARE(d.nearby().size(), 1);
+    d.serviceRemoved(id, index + 1);
+    QCOMPARE(d.nearby().size(), 1);
+    d.serviceRemoved(id, index);
+    QVERIFY(d.nearby().isEmpty());
+  }
+
   void boundedCache()
   {
     Discovery d;
@@ -142,5 +202,31 @@ private Q_SLOTS:
 
 } // namespace deskflow::gui
 
-QTEST_GUILESS_MAIN(deskflow::gui::DiscoveryTests)
+int main(int argc, char **argv)
+{
+  QCoreApplication app(argc, argv);
+  if (argc == 3 && qstrcmp(argv[1], "--check-lan") == 0) {
+    // Opt-in cross-host check only. No code, real profile or keyboard service.
+    const QHostAddress target(QString::fromLocal8Bit(argv[2]));
+    deskflow::gui::Discovery d;
+    if (target.protocol() != QAbstractSocket::IPv4Protocol || !deskflow::gui::DiscoveryTests::startCheck(d))
+      return 2;
+    const bool seen = QTest::qWaitFor(
+        [&] {
+          const auto peers = d.nearby();
+          return std::ranges::any_of(peers, [&](const QVariant &item) {
+            const auto peer = item.toMap();
+            return peer["host"].toString() == target.toString() && peer["name"].toString() == "DeskLink-Test" &&
+                   peer["port"].toUInt() == 49153 && !peer["paired"].toBool();
+          });
+        },
+        18000
+    );
+    if (seen)
+      QTest::qWait(1800);
+    return seen ? 0 : 3;
+  }
+  deskflow::gui::DiscoveryTests tests;
+  return QTest::qExec(&tests, argc, argv);
+}
 #include "DiscoveryTests.moc"

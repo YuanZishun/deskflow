@@ -75,11 +75,11 @@ int runQuickWindow(QApplication &app, const QString &socketName)
     window->requestActivate();
   };
   QMenu menu;
-  QSystemTrayIcon tray(QIcon(QStringLiteral(":/deskflow/qml/assets/brand.svg")));
+  QSystemTrayIcon tray(QIcon(QStringLiteral(":/deskflow/qml/icons/desklink.svg")));
   if (QSystemTrayIcon::isSystemTrayAvailable()) {
     auto *status = menu.addAction(QString());
     status->setEnabled(false);
-    menu.addAction(QObject::tr("打开 Deskflow"), window, showWindow);
+    menu.addAction(QObject::tr("打开 DeskLink"), window, showWindow);
     auto *targets = menu.addMenu(QObject::tr("切换控制"));
     QObject::connect(targets, &QMenu::aboutToShow, &controller, [targets, &controller] {
       targets->clear();

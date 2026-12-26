@@ -32,6 +32,35 @@ ColumnLayout {
         }
     }
 
+    RowLayout {
+        visible: page.settings
+        Layout.fillWidth: true
+        spacing: 12
+        Image {
+            Layout.preferredWidth: 42
+            Layout.preferredHeight: 42
+            source: "icons/desklink.svg"
+            sourceSize: Qt.size(96, 96)
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 4
+            DfText {
+                text: "DeskLink"
+                font.pixelSize: 17
+                font.weight: Font.DemiBold
+            }
+            DfText {
+                objectName: "productAttribution"
+                Layout.fillWidth: true
+                text: qsTr("基于 Deskflow 的第三方换壳版（非官方）")
+                color: Theme.muted
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+
     StatusCard {
         Layout.fillWidth: true
         visible: !page.settings
@@ -119,7 +148,7 @@ ColumnLayout {
             wrapMode: Text.Wrap
             text: !page.backend.indicators ? qsTr("开启控制提示后，可以启用屏幕边缘高亮。")
                 : Theme.desktopOverlay ? qsTr("切换控制时，本机各显示器边缘会短暂显示目标电脑的提示颜色。")
-                                       : qsTr("当前环境仅在 Deskflow 窗口内显示控制提示和边缘高亮。")
+                                       : qsTr("当前环境仅在 DeskLink 窗口内显示控制提示和边缘高亮。")
         }
         DfText { text: qsTr("外观"); font.weight: Font.DemiBold }
         RowLayout {
@@ -215,7 +244,12 @@ ColumnLayout {
         }
         RowLayout {
             Layout.fillWidth: true
-            DfText { text: qsTr("本机地址"); font.weight: Font.DemiBold; Layout.fillWidth: true }
+            DfText {
+                Layout.fillWidth: true
+                text: qsTr("全部本机地址（含虚拟网卡）")
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
             DfButton {
                 visible: !page.settings
                 kind: "link"
@@ -231,7 +265,7 @@ ColumnLayout {
         }
         TextEdit {
             Layout.fillWidth: true
-            text: page.backend.addresses.split(" · ").join("\n") || qsTr("未找到局域网地址")
+            text: page.backend.addresses.split(" · ").join("\n") || qsTr("未找到可用的网络地址")
             readOnly: true
             selectByMouse: true
             textFormat: TextEdit.PlainText

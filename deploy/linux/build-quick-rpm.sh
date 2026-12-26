@@ -53,7 +53,7 @@ dnf_install() {
 
 deps() {
   dnf_install cmake ninja-build make gcc-c++ rpm-build redhat-rpm-config pkgconf-pkg-config \
-    openssl-devel libXtst-devel libxkbfile-devel libXinerama-devel libXrandr-devel \
+    openssl-devel avahi-compat-libdns_sd-devel libXtst-devel libxkbfile-devel libXinerama-devel libXrandr-devel \
     libX11-devel libXext-devel libXi-devel libSM-devel libICE-devel \
     libxkbcommon-x11-devel libxkbcommon-devel 'pkgconfig(xkbregistry)' libei-devel libportal-devel \
     qt6-qtbase-devel qt6-qttools-devel qt6-linguist qt6-qtdeclarative-devel qt6-qtsvg-devel \
@@ -129,11 +129,14 @@ smoke() {
   dnf_install "$(realpath "$rpm")"
   isolate
   grep -Fxq 'Exec=/usr/bin/deskflow-quick' /usr/share/applications/org.deskflow.quick.desktop
+  grep -Fxq 'Name=DeskLink' /usr/share/applications/org.deskflow.quick.desktop
+  grep -Fxq 'Icon=org.deskflow.quick' /usr/share/applications/org.deskflow.quick.desktop
+  [[ -s /usr/share/icons/hicolor/scalable/apps/org.deskflow.quick.svg ]]
   [[ -d /usr/libexec/deskflow-quick/translations ]]
   /usr/libexec/deskflow-quick/deskflow-core --version
   /usr/bin/deskflow-quick --widgets --version
   timeout 30s /usr/bin/deskflow-quick --quick-smoke-test
-  echo "Installed Quick RPM verified in $tag"
+  echo "Installed DeskLink RPM verified in $tag"
 }
 
 container_run() {
@@ -179,9 +182,11 @@ container_run() {
   # Optional QA helper, deliberately separate from the application RPM. Do
   # not package a build tree, test profile, log, key or certificate.
   if [[ ${DESKFLOW_PAIRING_TEST_ARTIFACT:-0} == 1 ]]; then
-    local helper=QuickSessionTests
-    "$engine" cp "$builder:/work/build/$tag/src/unittests/gui/$helper" "$tmp/result/$helper"
-    tar -C "$tmp/result" -czf "$out/quick-pairing-check-$tag.tar.gz" "$helper"
+    local helper
+    for helper in QuickSessionTests DiscoveryTests; do
+      "$engine" cp "$builder:/work/build/$tag/src/unittests/gui/$helper" "$tmp/result/$helper"
+    done
+    tar -C "$tmp/result" -czf "$out/quick-pairing-check-$tag.tar.gz" QuickSessionTests DiscoveryTests
   fi
   echo "$out/$name"
 }

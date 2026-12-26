@@ -1,37 +1,47 @@
-# Deskflow Quick 跨平台测试包
+# DeskLink 跨平台预览包
 
-[GitHub Actions](https://github.com/YuanZishun/deskflow/actions) 中的 **Deskflow Quick packages** 随 `feat/qt-quick-ui` 新提交自动运行。一次运行构建一个 macOS 包和三个 Fedora 包。任务相互独立，同分支新提交会取消尚未完成的旧构建。下载已成功任务的产物，请登录 GitHub，打开对应提交的运行详情，在 Summary 中选择匹配的文件。校验值在任务摘要中，产物保留 14 天。
+DeskLink 是 **Deskflow 的非官方换壳版**，使用 Qt Quick 界面，保留经典界面回退入口。
 
-| 目标 | 文件 | 启动方式 |
+**[下载 DeskLink 滚动预览版](https://github.com/YuanZishun/deskflow/releases/tag/quick-preview)**。在发布说明的表格里找到自己的系统，下载同一行的安装包和 `.sha256` 校验文件。各平台独立更新，验证尚未完成时会保留上一次成功的包。两台电脑联调前，请对照表中的提交和构建记录，优先选同一提交。
+
+| 目标 | Release 文件名特征 | 启动方式 |
 | --- | --- | --- |
-| macOS 15+，Apple Silicon | Deskflow-Quick-macOS-arm64.zip | 解压至内置盘，双击 Deskflow.app |
-| Fedora 44，Intel / AMD | 名称含 fc44 和 x86_64 的 RPM | 使用 dnf 安装，启动 Deskflow Quick |
-| Fedora 45，Intel / AMD | 名称含 fc45 和 x86_64 的 RPM | 使用 dnf 安装，启动 Deskflow Quick |
-| Fedora 45，ARM64 | 名称含 fc45 和 aarch64 的 RPM | 使用 dnf 安装，启动 Deskflow Quick |
+| macOS 15+，Apple Silicon | `DeskLink-macOS-arm64-….zip` | 内置盘解压，双击 `DeskLink/DeskLink.app` |
+| Fedora 44，Intel / AMD | `deskflow-quick-….fc44.x86_64.rpm` | 用 dnf 安装，从应用菜单打开 DeskLink |
+| Fedora 45，Intel / AMD | `deskflow-quick-….fc45.x86_64.rpm` | 用 dnf 安装，从应用菜单打开 DeskLink |
+| Fedora 45，ARM64 | `deskflow-quick-….fc45.aarch64.rpm` | 用 dnf 安装，从应用菜单打开 DeskLink |
 
-不创建 Release，不写 PR、Issue 或评论，不使用个人密钥。在工作流仅存在于功能分支时，需通过 push 触发，也可重跑已存在的运行。GitHub 的手动触发入口要求默认分支包含该工作流。
+每个 RPM 都包含完整界面和键鼠核心。Fedora 44 与 45 的构建分别依赖 Qt 6.11 / OpenSSL 3 和 Qt 6.12 / OpenSSL 4，x86_64 与 aarch64 也使用不同的机器指令，因此分成三个包。请只安装匹配系统和架构的一个包。
+
+[GitHub Actions](https://github.com/YuanZishun/deskflow/actions) 中的 **DeskLink preview packages** 在 `feat/qt-quick-ui` 分支推送后自动构建和测试。macOS 的原始构建产物名为 `DeskLink-macOS-arm64.zip`。发布到上面的固定预览页时，文件名会加上提交、运行和摘要等版本信息。请从表格下载，避免误选历史附件。
 
 ## macOS 启动与升级
 
-先退出正在运行的 Deskflow，解压后双击 **Deskflow.app** 即可进入新版。首次安装默认使用 `~/Library/Application Support/Deskflow Quick`。从旧测试包升级时，请在原 `Deskflow-Quick` 目录里只替换 `Deskflow.app`，保留旁边的个人 `TestProfile`，应用会继续使用它。两种情况都与日用版 Deskflow 的配置隔离。
+1. 退出同机正在运行的 Deskflow 或 DeskLink。在下载目录执行 `shasum -a 256 -c 实际文件名.zip.sha256`，将文件名替换为下载的校验文件名。结果应为 `OK`。
+2. 解压到内置磁盘，双击 **DeskLink/DeskLink.app**。应用使用本地临时签名，未经 Apple 公证。若被安全策略拦截，请保留提示，不要关闭系统保护。
+3. 新安装继续使用 `~/Library/Application Support/Deskflow Quick`。使用旧版同目录配置时，把新 `DeskLink.app` 放到原来的 `Deskflow-Quick` 或 `DeskLink` 文件夹中，保留本机原有的 `TestProfile`。不要把配置目录复制到另一台电脑，其中包含私钥和信任记录。
 
-如需经典界面，先退出应用，再从包含 `Deskflow.app` 的目录运行 `./Deskflow.app/Contents/MacOS/Deskflow --widgets`。同包的两个界面共用测试配置。原有 `--quick` 参数仍可使用。
+经典界面与新版共用测试配置，和日用 Deskflow 配置隔离。先退出应用，再从包含 `DeskLink.app` 的目录执行 `./DeskLink.app/Contents/MacOS/Deskflow --widgets`。内部可执行名仍是 `Deskflow`，原有 `--quick` 参数继续可用。
 
-## Fedora 安装
+## Fedora 安装与升级
 
-先运行 `rpm -E %fedora` 和 `uname -m` 核对版本、架构。Fedora 45 的包依赖 Qt 6.12 和 OpenSSL 4，在 Fedora 44 上请选择 fc44 包。进入下载目录，确保其中只有本次下载的一个匹配包。可先对照任务摘要里的 SHA-256 校验值。
+执行 `rpm -E %fedora` 和 `uname -m` 确认版本与架构。将下载的一个 RPM 和对应校验文件放在同一空目录，退出同机正在运行的 Deskflow 或 DeskLink。进入该目录后执行以下命令。首次安装需要能连接 Fedora 软件源。
 
 ```bash
-sha256sum ./deskflow-quick-*.fc$(rpm -E %fedora).$(uname -m).rpm
-sudo dnf install ./deskflow-quick-*.fc$(rpm -E %fedora).$(uname -m).rpm
-deskflow-quick
+sha256sum -c ./deskflow-quick-*.fc$(rpm -E %fedora).$(uname -m).rpm.sha256 &&
+  sudo dnf install ./deskflow-quick-*.fc$(rpm -E %fedora).$(uname -m).rpm
 ```
 
-后续版本的 RPM 发行号取自 GitHub Actions 的运行序号和重试次数。下载较新版本后可用 `sudo dnf upgrade ./实际文件名.rpm` 更新。请不要把多个历史 RPM 一起传给 dnf。
+安装后从桌面菜单启动 **DeskLink**，或在图形会话中以普通用户运行 `deskflow-quick`。Wayland 下按系统提示授权输入捕获或远程桌面。首次连接前，确认所用桌面环境支持对应的系统门户。
 
-RPM 包名为 `deskflow-quick`，使用系统 Qt 运行库，首次安装需要能连接 Fedora 软件源。可选 `deskflow-quick --widgets` 使用同一测试配置回退到经典界面。关闭原有 Deskflow 后再运行，两个版本共享单实例标识和网络端口。测试配置位于 XDG 配置、状态与缓存目录下的 deskflow-quick 子目录。需要卸载时使用 `sudo dnf remove deskflow-quick`。
+为兼容旧版更新，RPM 包名和命令仍是 `deskflow-quick`。升级前先校验新包，再用 `sudo dnf upgrade ./实际文件名.rpm`。经典界面入口为 `deskflow-quick --widgets`，卸载命令为 `sudo dnf remove deskflow-quick`。配置、状态和缓存分别保存在对应 XDG 目录的 `deskflow-quick` 子目录。
 
-在 Wayland 会话中，按系统提示授权远程桌面或输入捕获。桌面环境和 portal 实现会影响实际跨屏能力。macOS 端与 Fedora 端用同一次运行的包，在可信局域网内互相发现，仅发起端输入另一台电脑的设备码。找不到对方时可以手动输入局域网 IP 并选「设备码配对」。详见[实机验收步骤](QtQuick-Two-Macs.md)，其中 Mac 的系统权限设置只适用于 Mac 端。
+## 用 Mac 的键鼠控制 Fedora
+
+1. 两端接入同一可信局域网，在「偏好设置」打开「允许被发现」。**只在 Mac 上点「共享本机键鼠」**，Fedora 负责发起连接。
+2. 首次配对时，Fedora 在「发现设备」中选 Mac，点击「配对」，输入 Mac 页面上的六位设备码。输满后自动校验，Mac 端无需输入或比对。以后从「我的设备」找到 Mac，点「连接」即可。
+3. 在 Fedora 的键鼠选择页选 **Mac 的设备名**，点「确认连接」。如果 Fedora 也在空闲监听，先点「停止本机监听」，等停止后再次确认所选为 Mac，再点「确认连接」。双方显示「已连接」后，在 Mac 上调整屏幕排列。
+4. 自动发现使用 Bonjour / Avahi 和局域网组播。若列表中找不到 Mac，可在 Fedora「手动连接」输入 Mac 局域网 IPv4 地址或主机名，选「设备码配对」。更多排查与往返测试见[双机验收步骤](QtQuick-Two-Macs.md)。
 
 ## 本地构建
 

@@ -3,14 +3,14 @@
 
 [Desktop Entry]
 Type=Application
-Name=Deskflow Quick
-Comment=Share a keyboard and mouse using a separate Deskflow test profile
-Comment[zh_CN]=使用独立测试配置共享键盘和鼠标
+Name=DeskLink
+Comment=An unofficial Deskflow interface for sharing your keyboard and mouse
+Comment[zh_CN]=Deskflow 的非官方界面，支持跨电脑共享键盘和鼠标
 Exec=/usr/bin/deskflow-quick
 Icon=org.deskflow.quick
 Terminal=false
 Categories=Utility;
-Keywords=keyboard;mouse;sharing;network;
+Keywords=Deskflow;keyboard;mouse;sharing;network;
 Actions=Widgets;
 
 [Desktop Action Widgets]

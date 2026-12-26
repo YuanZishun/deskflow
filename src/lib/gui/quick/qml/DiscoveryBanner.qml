@@ -145,7 +145,7 @@ Item {
                 horizontalAlignment: banner.narrow ? Text.AlignHCenter : Text.AlignLeft
                 text: {
                     if (!banner.pairingSupported)
-                        return banner.backend.addresses || banner.backend.localName
+                        return banner.backend.primaryAddress || qsTr("暂无局域网 IPv4")
                     if (banner.hidden)
                         return qsTr("已隐藏")
                     const digits = banner.backend.deviceCode
@@ -180,10 +180,22 @@ Item {
             lineHeight: 1.35
             font.pixelSize: details.width < 300 ? 12 : 13
             color: Theme.dark ? "#b4c3e0" : "#5e6c8a"
-            text: !banner.pairingSupported ? qsTr("共用本机键鼠时，请在另一台电脑上手动连接此地址。")
+            text: !banner.pairingSupported ? (banner.backend.primaryAddress
+                ? qsTr("共用本机键鼠时，请在另一台电脑上手动连接此地址。") : qsTr("请在「连接诊断」查看其他地址。"))
                 : banner.hidden ? qsTr("本机已隐藏，附近的电脑无法发现本机。")
-                : banner.hasCode ? qsTr("在另一台电脑上输入此码，即可与本机配对。")
-                : qsTr("设备码暂不可用，仍可手动连接。")
+                : banner.hasCode ? qsTr("在另一台电脑上选择本机，输入此码即可配对。")
+                : qsTr("设备码暂不可用，请到「连接诊断」检查配对端口和证书。")
+        }
+        DfText {
+            objectName: "discoveryLanAddress"
+            visible: banner.pairingSupported
+            Layout.fillWidth: true
+            horizontalAlignment: banner.narrow ? Text.AlignHCenter : Text.AlignLeft
+            wrapMode: Text.Wrap
+            font.pixelSize: 13
+            color: Theme.dark ? "#dbe7fa" : "#425880"
+            text: banner.backend.primaryAddress ? qsTr("本机地址  %1").arg(banner.backend.primaryAddress)
+                : qsTr("暂无局域网 IPv4，请在「连接诊断」查看其他地址。")
         }
         DfButton {
             Layout.alignment: banner.narrow ? Qt.AlignHCenter : Qt.AlignLeft

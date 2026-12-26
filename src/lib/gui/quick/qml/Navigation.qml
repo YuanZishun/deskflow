@@ -53,13 +53,14 @@ Rectangle {
                 Layout.preferredWidth: rail.compact ? 29 : 36
                 Layout.preferredHeight: Layout.preferredWidth
                 Layout.alignment: Qt.AlignHCenter
-                source: "assets/brand.svg"
+                source: "icons/desklink.svg"
                 sourceSize: Qt.size(80, 80)
+                Accessible.name: "DeskLink"
             }
             DfText {
                 Layout.fillWidth: true
                 visible: !rail.collapsed
-                text: "Deskflow"
+                text: "DeskLink"
                 font.bold: true
                 font.pixelSize: rail.compact ? 18 : rail.width < 200 ? 20 : 22
                 font.letterSpacing: -0.7

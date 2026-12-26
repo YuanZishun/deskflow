@@ -5,6 +5,7 @@
  */
 
 #include "Discovery.h"
+#include "LocalServices.h"
 
 #include "gui/core/NetworkMonitor.h"
 
@@ -28,15 +29,14 @@ bool validName(const QString &name)
   return pattern.match(name).hasMatch();
 }
 
-bool onLink(const QNetworkDatagram &packet, const QList<QNetworkInterface> &interfaces)
+bool onLink(const QHostAddress &source, uint index, const QList<QNetworkInterface> &interfaces)
 {
-  const auto source = packet.senderAddress();
   if (source.protocol() != QAbstractSocket::IPv4Protocol || source.isMulticast() || source == QHostAddress::AnyIPv4 ||
       source == QHostAddress::Broadcast)
     return false;
 
   for (const auto &iface : interfaces) {
-    if (packet.interfaceIndex() && packet.interfaceIndex() != static_cast<uint>(iface.index()))
+    if (index && index != static_cast<uint>(iface.index()))
       continue;
     const auto addresses = iface.addressEntries();
     for (const auto &entry : addresses) {
@@ -68,22 +68,37 @@ Discovery::~Discovery()
 
 bool Discovery::start(const QString &localName, quint16 pairingPort)
 {
+  return startOnPort(localName, pairingPort, kPort);
+}
+
+bool Discovery::startOnPort(const QString &localName, quint16 pairingPort, quint16 udpPort)
+{
   QList<QNetworkInterface> interfaces;
   const auto candidates = QNetworkInterface::allInterfaces();
   for (const auto &iface : candidates) {
-    const auto flags = iface.flags();
-    if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning) ||
-        !flags.testFlag(QNetworkInterface::CanMulticast) || flags.testFlag(QNetworkInterface::IsLoopBack) ||
-        flags.testFlag(QNetworkInterface::IsPointToPoint) || iface.type() == QNetworkInterface::Virtual ||
-        NetworkMonitor::isVirtualInterface(iface.humanReadableName()) ||
-        NetworkMonitor::isVirtualInterface(iface.name()))
+    if (!NetworkMonitor::isLanInterface(iface) || !iface.flags().testFlag(QNetworkInterface::CanMulticast))
       continue;
     if (std::ranges::any_of(iface.addressEntries(), [](const auto &entry) {
           return entry.ip().protocol() == QAbstractSocket::IPv4Protocol && entry.prefixLength() > 0;
         }))
       interfaces.append(iface);
   }
-  return open(localName, pairingPort, interfaces, kPort);
+  const bool udp = open(localName, pairingPort, interfaces, udpPort);
+  if (interfaces.isEmpty() || (pairingPort && !validName(localName)))
+    return false;
+  // DNS-SD can still work when the custom UDP group/port is unavailable.
+  m_lan = interfaces;
+  if (!udp) {
+    m_id = QUuid::createUuid().toString(QUuid::Id128).toLatin1();
+  }
+  m_services = std::make_unique<LocalServices>(m_id, interfaces);
+  connect(m_services.get(), &LocalServices::found, this, &Discovery::serviceFound);
+  connect(m_services.get(), &LocalServices::removed, this, &Discovery::serviceRemoved);
+  const bool dns = m_services->start(localName, pairingPort);
+  if (!udp && dns)
+    m_heartbeat.start(kHeartbeatMs);
+  m_refresh = QDeadlineTimer(24000);
+  return udp || dns;
 }
 
 bool Discovery::open(
@@ -124,12 +139,14 @@ bool Discovery::open(
 
 void Discovery::stop()
 {
+  m_services.reset();
   if (!m_announcement.isEmpty())
     send("gone");
   m_heartbeat.stop();
   m_resumeRead.stop();
   m_socket.close();
   m_interfaces.clear();
+  m_lan.clear();
   m_announcement.clear();
   m_nextProbe = QDeadlineTimer();
   m_nextAnnouncement = QDeadlineTimer();
@@ -143,7 +160,12 @@ void Discovery::rescan()
 {
   if (m_heartbeat.isActive() && m_nextProbe.hasExpired()) {
     m_nextProbe = QDeadlineTimer(1000);
-    send("probe");
+    if (m_socket.isValid())
+      send("probe");
+    if (m_services) {
+      m_services->refresh();
+      m_refresh = QDeadlineTimer(24000);
+    }
   }
 }
 
@@ -152,7 +174,19 @@ void Discovery::publish()
   if (!m_announcement.isEmpty() && m_nextAnnouncement.hasExpired()) {
     m_nextAnnouncement = QDeadlineTimer(1000);
     send(m_announcement);
+    // On some WLANs announcements reach only one side. Tell the peers
+    // already seen through DNS-SD about this visible instance directly.
+    for (const auto &peer : std::as_const(m_peers)) {
+      if (peer.serviceIndex)
+        announceTo(peer.host);
+    }
   }
+}
+
+void Discovery::announceTo(const QHostAddress &address)
+{
+  if (!m_announcement.isEmpty() && m_socket.isValid())
+    m_socket.writeDatagram("Deskflow/1 " + m_id + ' ' + m_announcement, address, m_socket.localPort());
 }
 
 void Discovery::send(const QByteArray &payload)
@@ -184,13 +218,27 @@ bool Discovery::receive(const QNetworkDatagram &packet)
 {
   const auto data = packet.data();
   if (packet.senderPort() != m_socket.localPort() || data.size() > kMaxBytes || !data.startsWith("Deskflow/1 ") ||
-      (!packet.destinationAddress().isNull() && packet.destinationAddress() != kGroup) || !onLink(packet, m_interfaces))
+      !onLink(packet.senderAddress(), packet.interfaceIndex(), m_interfaces))
     return false;
 
   const auto parts = data.split(' ');
   static const QRegularExpression idPattern(QStringLiteral(R"(\A[a-f0-9]{32}\z)"));
   if (parts.size() < 3 || parts[1] == m_id || !idPattern.match(QString::fromLatin1(parts[1])).hasMatch())
     return false;
+  const auto destination = packet.destinationAddress();
+  if (!destination.isNull() && destination != kGroup) {
+    // Direct messages only announce a peer. They must not trigger a probe
+    // response, withdraw a record or select a remote-supplied target port.
+    if (parts.size() != 5 || parts[2] != "peer" ||
+        !std::ranges::any_of(m_interfaces, [&](const QNetworkInterface &iface) {
+          if (packet.interfaceIndex() && packet.interfaceIndex() != static_cast<uint>(iface.index()))
+            return false;
+          return std::ranges::any_of(iface.addressEntries(), [&](const auto &entry) {
+            return entry.ip() == destination;
+          });
+        }))
+      return false;
+  }
   if (parts.size() == 3 && parts[2] == "probe") {
     publish();
     return false;
@@ -211,20 +259,58 @@ bool Discovery::receive(const QNetworkDatagram &packet)
   if (!port || QByteArray::number(port) != parts[3] || !validName(name))
     return false;
 
-  const QDeadlineTimer expires(3 * kHeartbeatMs);
+  return remember(parts[1], name, host, port);
+}
+
+void Discovery::serviceFound(
+    const QByteArray &id, const QString &name, const QHostAddress &host, quint16 port, uint index
+)
+{
+  if (!index || !port || id == m_id || !validName(name) || !onLink(host, index, m_lan))
+    return;
+  for (const auto &iface : std::as_const(m_lan)) {
+    const auto entries = iface.addressEntries();
+    if (std::ranges::any_of(entries, [&host](const auto &entry) { return entry.ip() == host; }))
+      return;
+  }
+  if (remember(id, name, host, port, index)) {
+    announceTo(host);
+    Q_EMIT changed();
+  }
+}
+
+void Discovery::serviceRemoved(const QByteArray &id, uint index)
+{
+  if (m_peers.removeIf([&](const Peer &peer) { return peer.id == id && peer.serviceIndex == index; }))
+    Q_EMIT changed();
+}
+
+bool Discovery::remember(
+    const QByteArray &id, const QString &name, const QHostAddress &host, quint16 port, uint serviceIndex
+)
+{
+  // Bonjour and the legacy UDP heartbeat use one entry per activation.
+  auto peer = std::ranges::find(m_peers, id, &Peer::id);
+  const QDeadlineTimer expires(serviceIndex ? 60000 : 3 * kHeartbeatMs);
   if (peer != m_peers.end()) {
-    if (peer->name == name && peer->port == port)
-      peer->expires = expires;
+    if (peer->host == host && peer->name == name && peer->port == port) {
+      if (expires > peer->expires)
+        peer->expires = expires;
+      if (serviceIndex)
+        peer->serviceIndex = serviceIndex;
+    }
     return false;
   }
   if (m_peers.size() >= kMaxPeers)
     return false;
-  m_peers.append(Peer{parts[1], name, host, port, expires});
+  m_peers.append(Peer{id, name, host, port, expires, serviceIndex});
   return true;
 }
 
 void Discovery::expire()
 {
+  if (m_services && m_refresh.hasExpired())
+    rescan();
   if (m_peers.removeIf([](const Peer &peer) { return peer.expires.hasExpired(); }))
     Q_EMIT changed();
 }

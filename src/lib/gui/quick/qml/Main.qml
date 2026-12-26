@@ -19,7 +19,7 @@ ApplicationWindow {
     height: 688
     minimumWidth: 360
     minimumHeight: 540
-    title: "Deskflow"
+    title: "DeskLink"
     color: Theme.surface
     visible: true
 
@@ -222,7 +222,9 @@ ApplicationWindow {
             DfText {
                 Layout.fillWidth: true
                 color: Theme.muted
-                text: manualSheet.canPair ? qsTr("输入对方电脑的局域网地址。新版使用设备码配对，旧版通过证书指纹验证。") : qsTr("输入共享键鼠的电脑的局域网地址。")
+                text: manualSheet.canPair
+                    ? qsTr("输入对方电脑的 IP 地址或主机名，选择「设备码配对」。对方使用不支持设备码的旧版时，选择「旧版连接」并核对证书指纹。")
+                    : qsTr("请输入提供键鼠的电脑的 IP 地址或主机名。")
                 wrapMode: Text.Wrap
             }
             DfField {

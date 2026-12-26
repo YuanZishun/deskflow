@@ -11,8 +11,10 @@
 #include <QTimer>
 #include <QUdpSocket>
 #include <QVariantList>
+#include <memory>
 
 namespace deskflow::gui {
+class LocalServices;
 
 // Discovery only provides untrusted endpoints. Pairing must authenticate the peer
 // independently, even when a name or address matches a previously known computer.
@@ -44,15 +46,24 @@ private:
     QHostAddress host;
     quint16 port;
     QDeadlineTimer expires;
+    uint serviceIndex = 0;
   };
 
+  bool startOnPort(const QString &localName, quint16 pairingPort, quint16 udpPort);
   bool open(const QString &name, quint16 pairingPort, const QList<QNetworkInterface> &interfaces, quint16 udpPort);
   void publish();
+  void announceTo(const QHostAddress &address);
   void send(const QByteArray &payload);
   void readPending();
   bool receive(const QNetworkDatagram &packet);
+  bool
+  remember(const QByteArray &id, const QString &name, const QHostAddress &host, quint16 port, uint serviceIndex = 0);
+  void serviceFound(const QByteArray &id, const QString &name, const QHostAddress &host, quint16 port, uint index);
+  void serviceRemoved(const QByteArray &id, uint index);
   void expire();
 
+  std::unique_ptr<LocalServices> m_services;
+  QDeadlineTimer m_refresh;
   QUdpSocket m_socket;
   QTimer m_heartbeat;
   QTimer m_resumeRead;
@@ -60,6 +71,7 @@ private:
   QDeadlineTimer m_nextAnnouncement;
   QByteArray m_id;
   QByteArray m_announcement;
+  QList<QNetworkInterface> m_lan;
   QList<QNetworkInterface> m_interfaces;
   QList<Peer> m_peers;
 };

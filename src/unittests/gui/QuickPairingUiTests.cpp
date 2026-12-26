@@ -76,6 +76,15 @@ public:
   QStringList codes;
   QString target;
   std::optional<bool> keyboard;
+  int stopRequests = 0;
+  bool deferStop = false;
+
+  Q_INVOKABLE void stop()
+  {
+    ++stopRequests;
+    if (!deferStop)
+      insert("running", false);
+  }
 
   Q_INVOKABLE bool pair(const QString &address, int endpoint, const QString &code)
   {
@@ -160,6 +169,37 @@ private:
   }
 
 private Q_SLOTS:
+  void discoveryAndAttribution()
+  {
+    PairingProbe backend;
+    QQmlApplicationEngine engine;
+    QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+    engine.setInitialProperties({{"backend", QVariant::fromValue(&backend)}});
+    engine.load(QUrl("qrc:/deskflow/qml/Main.qml"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    QTRY_VERIFY(window->isExposed());
+    QCOMPARE(window->title(), "DeskLink");
+    auto *help = findItem(window->contentItem(), "deviceDiscoveryHelp");
+    auto *action = findItem(window->contentItem(), "emptyDevicesAction");
+    QVERIFY(help && action);
+    QVERIFY(help->isVisible());
+    QVERIFY(!action->isVisible());
+    backend.insert(
+        "devices",
+        QVariantList{QVariantMap{{"name", "remote"}, {"host", "192.0.2.8"}, {"paired", true}, {"online", false}}}
+    );
+    QTRY_VERIFY(action->isVisible());
+    click(window, "emptyDevicesAction");
+    QTRY_COMPARE(window->property("page").toString(), "devices");
+    QVERIFY(window->setProperty("page", "settings"));
+    auto *attribution = findItem(window->contentItem(), "productAttribution");
+    QVERIFY(attribution && attribution->isVisible());
+    QVERIFY(attribution->property("text").toString().contains("Deskflow"));
+    QCOMPARE(warnings.size(), 0);
+  }
+
   void manualPairing_data()
   {
     QTest::addColumn<bool>("useReturn");
@@ -331,6 +371,77 @@ private Q_SLOTS:
     }
     QCOMPARE(warnings.size(), 0);
     window->close();
+  }
+
+  void idleListener_data()
+  {
+    QTest::addColumn<bool>("deferred");
+    QTest::newRow("immediate-stop") << false;
+    QTest::newRow("deferred-stop") << true;
+  }
+
+  void idleListener()
+  {
+    QFETCH(bool, deferred);
+    PairingProbe backend;
+    backend.deferStop = deferred;
+    backend.insert({{"server", true}, {"running", true}, {"connected", true}});
+    QQmlApplicationEngine engine;
+    QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+    engine.setInitialProperties({{"backend", QVariant::fromValue(&backend)}});
+    engine.loadData(
+        R"(
+      import QtQuick
+      import QtQuick.Controls.Basic
+      ApplicationWindow {
+          id: window
+          required property var backend
+          visible: true
+          width: 380
+          height: 550
+          PairingSheet { id: sheet; backend: window.backend }
+          Component.onCompleted: sheet.choose({name: "peer", host: "peer.local", paired: true})
+      }
+    )",
+        QUrl("qrc:/deskflow/qml/ListenerTest.qml")
+    );
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    QTRY_VERIFY(window->isExposed());
+    auto *peer = findItem(window->contentItem(), "peerKeyboard");
+    auto *confirm = findItem(window->contentItem(), "connectPeer");
+    QVERIFY(peer && confirm);
+    QVERIFY(!peer->isEnabled());
+    backend.insert("connected", false);
+    backend.insert("clients", QStringList{"client"});
+    QVERIFY(!peer->isEnabled());
+    backend.insert("clients", QStringList{});
+    backend.insert("transfers", QVariantMap{{"active", true}});
+    QVERIFY(!peer->isEnabled());
+    backend.insert("transfers", QVariantMap{{"active", false}});
+    QVERIFY(peer->isEnabled());
+    click(window, "peerKeyboard");
+    backend.insert("connected", true); // Another client arrived before confirmation.
+    QVERIFY(!confirm->isEnabled());
+    QCOMPARE(backend.stopRequests, 0);
+    backend.insert("connected", false);
+    click(window, "connectPeer");
+    QCOMPARE(backend.stopRequests, 1);
+    if (deferred) {
+      QVERIFY(!confirm->isEnabled());
+      backend.insert("running", false);
+    }
+    QTRY_VERIFY(confirm->isEnabled());
+    QVERIFY(!backend.keyboard.has_value());
+    QVERIFY(peer->property("selected").toBool());
+    click(window, "connectPeer");
+    QCOMPARE(backend.target, "peer.local");
+    QVERIFY(backend.keyboard.has_value());
+    QVERIFY(!*backend.keyboard);
+    QCOMPARE(backend.stopRequests, 1);
+    QVERIFY(backend.codes.isEmpty());
+    QCOMPARE(warnings.size(), 0);
   }
 
   void pairing_data()

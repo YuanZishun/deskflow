@@ -22,6 +22,10 @@ DfSheet {
     readonly property bool networkBusy: !!backend.pairing
     readonly property bool busy: networkBusy || pairingPending || connectionPending
     readonly property bool extending: !!backend.running && !!backend.server
+    readonly property bool idleListener: extending && !backend.connected && !backend.clients?.length
+        && !backend.transfers?.active && !backend.pendingClient && !backend.peerFingerprint
+    readonly property bool peerAllowed: !backend.running || idleListener
+    property bool stoppingListener: false
     property bool pairingPending: false
     property bool connectionPending: false
     property bool formatting: false
@@ -107,12 +111,21 @@ DfSheet {
     }
 
     function connectSelected() {
-        if (busy || !trusted)
+        if (!visible || busy || !trusted || stoppingListener)
             return
         feedback = ""
+        // Stopping and connecting are separate user actions. A late stop
+        // notification must never initiate a connection or change roles.
+        if (!localKeyboard && backend.running) {
+            if (!idleListener)
+                return
+            stoppingListener = true
+            backend.stop()
+            return
+        }
         connectionPending = true
         try {
-            if (!backend.connectPeer(host, extending || localKeyboard) && connectionPending)
+            if (!backend.connectPeer(host, localKeyboard) && connectionPending)
                 failed(backend.pairingError || backend.error || qsTr("未能启动连接。"))
         } catch (exception) {
             failed(qsTr("未能提交连接请求，请重试。"))
@@ -120,7 +133,19 @@ DfSheet {
     }
 
     onOpened: focusDigits()
+    onExtendingChanged: {
+        if (!extending && stoppingListener) {
+            stoppingListener = false
+            feedback = ""
+        }
+    }
+    Timer {
+        interval: 10000
+        running: sheet.stoppingListener
+        onTriggered: sheet.feedback = qsTr("监听尚未停止，请取消并在「连接诊断」检查共享状态。")
+    }
     onClosed: {
+        stoppingListener = false
         lastCode = ""
         digits.clear()
     }
@@ -200,9 +225,11 @@ DfSheet {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             font.pixelSize: 13
-            text: sheet.trusted && sheet.extending ? qsTr("将这台电脑加入本机的键鼠共享，现有连接会短暂重启。")
+            text: sheet.stoppingListener ? qsTr("正在停止本机监听，停止后请确认连接。")
+                : sheet.trusted && sheet.idleListener ? qsTr("本机正在等待连接。使用对方的键鼠前，需先停止本机监听，再确认连接。")
+                : sheet.trusted && sheet.extending ? qsTr("本机正在共享或处理请求。可选本机键鼠继续共享，添加电脑时现有连接可能短暂中断。")
                 : sheet.trusted ? qsTr("你想共用哪台电脑的键盘和鼠标？")
-                                : qsTr("请输入对方 Deskflow 首页上的 6 位设备码。")
+                                : qsTr("请输入对方 DeskLink「发现设备」页上的 6 位设备码。")
         }
 
         Item {
@@ -276,10 +303,13 @@ DfSheet {
                     objectName: index ? "peerKeyboard" : "localKeyboard"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 57
-                    enabled: !sheet.busy && (index === 0 || !sheet.extending)
+                    enabled: !sheet.busy && !sheet.stoppingListener && (index === 0 || sheet.peerAllowed)
                     Accessible.name: modelData
-                    selected: (sheet.extending || sheet.localKeyboard) === (index === 0)
-                    onClicked: sheet.localKeyboard = index === 0
+                    selected: sheet.localKeyboard === (index === 0)
+                    onClicked: {
+                        sheet.feedback = ""
+                        sheet.localKeyboard = index === 0
+                    }
                     contentItem: RowLayout {
                         spacing: 12
                         DeviceArt {
@@ -338,9 +368,11 @@ DfSheet {
                 objectName: "connectPeer"
                 Layout.fillWidth: true
                 visible: sheet.trusted
-                enabled: !sheet.busy
+                enabled: !sheet.busy && !sheet.stoppingListener && (sheet.localKeyboard || sheet.peerAllowed)
                 kind: "primary"
-                text: sheet.connectionPending ? qsTr("正在请求…") : qsTr("确认连接")
+                text: sheet.stoppingListener ? qsTr("正在停止…")
+                    : sheet.connectionPending ? qsTr("正在请求…")
+                    : !sheet.localKeyboard && sheet.extending ? qsTr("停止本机监听") : qsTr("确认连接")
                 onClicked: sheet.connectSelected()
             }
         }

@@ -19,10 +19,50 @@ bool NetworkMonitor::isVirtualInterface(const QString &interfaceName)
 {
   // Common virtual network interface patterns
   static const auto virtualRegEx = QRegularExpression(
-      QStringLiteral("^vboxnet|vmnet|docker|virbr|veth|br\\-|tun|utun|awdl|p2p|llw|anpi|tap|vEth"),
+      QStringLiteral(
+          "^vboxnet|vmnet|docker|virbr|veth|^br(?:idge)?(?:[0-9-]|$)|tun|awdl|p2p|llw|anpi|tap|"
+          "^wg[0-9]|tailscale|virtualbox|vmware|hyper-v"
+      ),
       QRegularExpression::CaseInsensitiveOption
   );
   return virtualRegEx.match(interfaceName).hasMatch();
+}
+
+bool NetworkMonitor::isLanInterface(const QNetworkInterface &iface)
+{
+  const auto flags = iface.flags();
+  return flags.testFlag(QNetworkInterface::IsUp) && flags.testFlag(QNetworkInterface::IsRunning) &&
+         !flags.testFlag(QNetworkInterface::IsLoopBack) && !flags.testFlag(QNetworkInterface::IsPointToPoint) &&
+         iface.type() != QNetworkInterface::Virtual && !isVirtualInterface(iface.name()) &&
+         !isVirtualInterface(iface.humanReadableName());
+}
+
+QString NetworkMonitor::primaryAddress(const QList<QNetworkInterface> &interfaces)
+{
+  QHostAddress best;
+  int bestRank = -1;
+  for (const auto &iface : interfaces) {
+    if (!isLanInterface(iface))
+      continue;
+    const bool physical = iface.type() == QNetworkInterface::Wifi || iface.type() == QNetworkInterface::Ethernet;
+    if (!physical && iface.type() != QNetworkInterface::Unknown)
+      continue;
+    const auto entries = iface.addressEntries();
+    for (const auto &entry : entries) {
+      const auto ip = entry.ip();
+      if (ip.protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() <= 0 || ip.isLoopback() ||
+          ip.isLinkLocal() || ip.isMulticast() || ip == QHostAddress::AnyIPv4 || ip == QHostAddress::Broadcast)
+        continue;
+      // Prefer a physical adapter and then a private address. Keep the OS
+      // interface order for ties instead of choosing the smallest IP number.
+      const int rank = (physical ? 2 : 0) + (ip.isPrivateUse() ? 1 : 0);
+      if (rank > bestRank) {
+        bestRank = rank;
+        best = ip;
+      }
+    }
+  }
+  return best.toString();
 }
 
 NetworkMonitor::NetworkMonitor(QObject *parent) : QObject(parent), m_checkTimer(new QTimer(this))

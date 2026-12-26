@@ -41,8 +41,6 @@
 
 using namespace deskflow::gui;
 
-const static auto kHeader = QStringLiteral("%1: %2\n").arg(kAppName, kDisplayVersion);
-
 int main(int argc, char *argv[])
 {
   // Do not show ICC messages
@@ -102,6 +100,13 @@ int main(int argc, char *argv[])
   quick = parser.isSet(quickOption);
 #endif
 
+  const auto *displayName = quick ? "DeskLink" : kAppName;
+  const auto header = QStringLiteral("%1: %2\n").arg(displayName, kDisplayVersion);
+  if (quick) {
+    QGuiApplication::setApplicationDisplayName(QString::fromLatin1(displayName));
+    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/deskflow/qml/icons/desklink.svg")));
+  }
+
   if (!parser.errorText().isEmpty()) {
     qCritical().noquote() << parser.errorText() << "\nUse --help for more information.";
     return s_exitArgs;
@@ -120,20 +125,20 @@ int main(int argc, char *argv[])
 #endif
 
   if (parser.isSet(helpOption)) {
-    QTextStream(stdout) << kHeader << QStringLiteral("  %1\n\n").arg(kAppDescription)
+    QTextStream(stdout) << header << QStringLiteral("  %1\n\n").arg(kAppDescription)
                         << parser.helpText().replace(QApplication::applicationFilePath(), kAppId);
     return s_exitSuccess;
   }
 
   if (parser.isSet(versionOption)) {
-    QTextStream(stdout) << kHeader << kCopyright << Qt::endl;
+    QTextStream(stdout) << header << kCopyright << Qt::endl;
     return s_exitSuccess;
   }
 
 #if defined(DESKFLOW_QUICK_UI) && defined(Q_OS_MACOS)
   // Set the profile before I18N first reads Settings. The core inherits it.
   if (!configureMacQuickProfile(app.applicationDirPath())) {
-    QMessageBox::critical(nullptr, kAppName, QObject::tr("Could not open the Deskflow Quick profile."));
+    QMessageBox::critical(nullptr, displayName, QObject::tr("Could not open the DeskLink profile."));
     return EXIT_FAILURE;
   }
 #endif
@@ -157,7 +162,7 @@ int main(int argc, char *argv[])
     if (!socket.waitForConnected()) {
       // If we can't connect to the other instance tell the user its running.
       // This should never happen but just incase we should show something
-      QMessageBox::information(nullptr, kAppName, QObject::tr("%1 is already running").arg(kAppName));
+      QMessageBox::information(nullptr, displayName, QObject::tr("%1 is already running").arg(kAppName));
     }
     socket.disconnectFromServer();
     return s_exitDuplicate;
@@ -172,7 +177,7 @@ int main(int argc, char *argv[])
 
   if (!quick)
     qInstallMessageHandler(deskflow::gui::messages::messageHandler);
-  qInfo("%s v%s", kAppName, kDisplayVersion);
+  qInfo("%s v%s", displayName, kDisplayVersion);
 
 #if defined(Q_OS_MACOS)
 
@@ -181,7 +186,7 @@ int main(int argc, char *argv[])
         "Please drag %1 to the Applications folder, "
         "and open it from there."
     );
-    QMessageBox::information(nullptr, kAppName, msgBody.arg(kAppName));
+    QMessageBox::information(nullptr, displayName, msgBody.arg(displayName));
     return 1;
   }
 

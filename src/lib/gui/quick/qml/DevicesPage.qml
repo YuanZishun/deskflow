@@ -18,6 +18,7 @@ ColumnLayout {
 
     readonly property bool narrow: width < 500
     readonly property var peers: discover ? backend.nearby : backend.devices
+    readonly property bool hasPaired: backend.devices.some(device => device.paired)
     spacing: 22
 
     RowLayout {
@@ -77,7 +78,8 @@ ColumnLayout {
             }
             DfText {
                 Layout.fillWidth: true
-                text: page.backend.addresses.split(" · ")[0]
+                objectName: "deviceLanAddress"
+                text: page.backend.primaryAddress || qsTr("暂无局域网 IPv4")
                 maximumLineCount: 2
                 font.pixelSize: 13
                 color: Theme.muted
@@ -148,17 +150,45 @@ ColumnLayout {
         }
     }
 
-    DfText {
+    ColumnLayout {
         Layout.fillWidth: true
         Layout.topMargin: 8
         visible: !page.peers.length
-        color: Theme.muted
-        font.pixelSize: 13
-        horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.Wrap
-        text: !page.discover ? qsTr("还没有添加设备。请先发现设备或手动连接。")
-            : page.backend.discoveryAvailable ? qsTr("没有发现新设备。请确认对方已连接同一局域网并允许被发现。")
-                                            : qsTr("自动发现暂不可用。可通过 IP 地址或主机名手动连接。")
+        spacing: 10
+
+        DfText {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 16
+            font.weight: Font.DemiBold
+            text: !page.discover ? qsTr("还没有添加设备")
+                : page.backend.discoveryAvailable ? qsTr("没有发现新设备") : qsTr("自动发现暂不可用")
+        }
+        DfText {
+            objectName: "deviceDiscoveryHelp"
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            color: Theme.muted
+            font.pixelSize: 13
+            lineHeight: 1.4
+            text: {
+                if (!page.discover)
+                    return qsTr("前往「发现设备」选择附近的电脑，或用 IP 地址手动连接。")
+                const known = page.hasPaired ? qsTr("已配对的电脑请到「我的设备」查看或重新连接。\n") : ""
+                if (page.backend.running && !page.backend.server)
+                    return known + qsTr("如需连接其他电脑，请先断开当前连接。")
+                return known + qsTr("请确认两台电脑在同一网段，且对方已在「偏好设置」中开启「允许被发现」。\n也可选择「手动连接」，输入对方的 IP 地址或主机名。")
+            }
+        }
+        DfButton {
+            objectName: "emptyDevicesAction"
+            Layout.alignment: Qt.AlignHCenter
+            visible: !page.discover || page.hasPaired
+            text: page.discover ? qsTr("查看我的设备") : qsTr("发现设备")
+            kind: "subtle"
+            onClicked: page.navigate(page.discover ? "devices" : "discover")
+        }
     }
 
     ColumnLayout {

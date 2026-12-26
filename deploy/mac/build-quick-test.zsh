@@ -17,7 +17,7 @@
 set -euo pipefail
 umask 077
 
-fail() { print -u2 -- "Deskflow Quick: $*"; exit 1; }
+fail() { print -u2 -- "DeskLink: $*"; exit 1; }
 (( $# <= 1 )) || fail "Usage: $0 [output-directory]"
 [[ "$(uname -sm)" == 'Darwin arm64' ]] || fail "Use native Apple Silicon macOS."
 root="${0:A:h:h:h}"
@@ -43,7 +43,7 @@ build="${build:A}"
 [[ "$build" != /Volumes/* && "$build" != "$root" ]] || fail "Use an out-of-source build on the system disk."
 mkdir -p "$build" "$out"
 run="$(mktemp -d "$build/qa.XXXXXXXX")"
-base=Deskflow-Quick-macOS-arm64
+base=DeskLink-macOS-arm64
 if [[ -e "$out/$base.zip" || -e "$out/$base.zip.sha256" || -e "$out/tests.log" ]]; then
   out="$(mktemp -d "$out/run.XXXXXXXX")"
 fi
@@ -102,6 +102,8 @@ if grep -q '^ERROR:' "$run/install.log"; then
 fi
 
 export TMPDIR="$run/"
+# Deskflow is the CMake target and internal executable. Only the shipped
+# application directory is renamed, after macdeployqt has finished signing.
 DESKFLOW_QUICK_SMOKE_TEST=1 /bin/zsh "$root/deploy/mac/package-quick-test.zsh" \
   "$run/install/Deskflow.app" "$out/$base.zip"
 (

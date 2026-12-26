@@ -12,7 +12,7 @@ if (( $# != 2 )); then
 fi
 app="${1:A}"
 archive="${2:A}"
-fail() { print -u2 -- "Deskflow Quick: $*"; exit 1; }
+fail() { print -u2 -- "DeskLink: $*"; exit 1; }
 [[ -x "$app/Contents/MacOS/Deskflow" && -x "$app/Contents/MacOS/deskflow-core" ]]
 [[ -f "$app/Contents/Resources/qml/QtQuick/Controls/Basic/qmldir" ]]
 [[ ! -e "$archive" ]] || { echo "Already exists: $archive" >&2; exit 1; }
@@ -21,24 +21,36 @@ private_files="$(find "$app" \( -iname '*.pem' -o -iname '*.key' -o -iname '*.p1
 [[ -z "$private_files" ]] || fail "Refusing to package profile or certificate files: $private_files"
 /usr/bin/codesign --verify --deep --strict "$app"
 stage="$(mktemp -d "${TMPDIR:-/private/tmp}/deskflow-check.XXXXXXXX")"
-package="$stage/Deskflow-Quick"
+package="$stage/DeskLink"
 mkdir -p "$package/投送样本/子目录" "$package/投送样本/空文件夹"
-/usr/bin/ditto "$app" "$package/Deskflow.app"
+/usr/bin/ditto "$app" "$package/DeskLink.app"
 cp "$root/../../docs/dev/QtQuick-Two-Macs.md" "$package/双机验收.md"
-printf 'Deskflow · A → B\n中文路径 · 12345\n' > "$package/投送样本/子目录/校验.txt"
+printf 'DeskLink · A → B\n中文路径 · 12345\n' > "$package/投送样本/子目录/校验.txt"
 for i in {1..320}; do
-  printf '%03d  Deskflow  ·  翻页与定向按键测试  ·  ABC 123\n' "$i"
+  printf '%03d  DeskLink  ·  翻页与定向按键测试  ·  ABC 123\n' "$i"
 done > "$package/投送样本/翻页测试.txt"
 : > "$package/投送样本/空文件.txt"
 /usr/bin/ditto -c -k --keepParent "$package" "$stage/package.zip"
 /usr/bin/ditto -x -k "$stage/package.zip" "$stage/check"
-unpacked="$stage/check/Deskflow-Quick"
-/usr/bin/codesign --verify --deep --strict "$unpacked/Deskflow.app"
-[[ -x "$unpacked/Deskflow.app/Contents/MacOS/Deskflow" && ! -e "$unpacked/TestProfile" ]]
+unpacked="$stage/check/DeskLink"
+contents="$unpacked/DeskLink.app/Contents"
+/usr/bin/codesign --verify --deep --strict "$unpacked/DeskLink.app"
+[[ -x "$contents/MacOS/Deskflow" && ! -e "$unpacked/TestProfile" ]]
+plist="$contents/Info.plist"
+check_plist() {
+  [[ "$(/usr/bin/plutil -extract "$1" raw -o - "$plist")" == "$2" ]] || fail "Unexpected bundle property: $1"
+}
+check_plist CFBundleName DeskLink
+check_plist CFBundleDisplayName DeskLink
+check_plist CFBundleIdentifier org.deskflow.quick
+check_plist CFBundleExecutable Deskflow
+check_plist CFBundleIconFile DeskLink.icns
+check_plist NSBonjourServices.0 _deskflow-q._tcp
+[[ -n "$(/usr/bin/plutil -extract NSLocalNetworkUsageDescription raw -o - "$plist")" ]] || fail "Missing network usage description."
+/usr/bin/cmp "$root/../../src/apps/res/DeskLink.icns" "$contents/Resources/DeskLink.icns"
 /usr/bin/cmp "$root/../../docs/dev/QtQuick-Two-Macs.md" "$unpacked/双机验收.md"
 /usr/bin/diff -r "$package/投送样本" "$unpacked/投送样本"
 if [[ "${DESKFLOW_QUICK_SMOKE_TEST:-0}" == 1 ]]; then
-  contents="$unpacked/Deskflow.app/Contents"
   for file in Resources/{LICENSE,LICENSE_EXCEPTION,LICENSE_MBEDTLS,qt.conf} \
       PlugIns/{platforms/libqcocoa,imageformats/libqsvg}.dylib \
       Resources/qml/{QtQml/Models,QtQuick,QtQuick/Controls/Basic,QtQuick/Dialogs,QtQuick/Layouts}/qmldir \

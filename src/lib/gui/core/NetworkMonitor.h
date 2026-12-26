@@ -8,6 +8,7 @@
 
 #include <QHostAddress>
 #include <QList>
+#include <QNetworkInterface>
 #include <QObject>
 
 class QTimer;
@@ -58,6 +59,11 @@ public:
    * @return true if it's a virtual interface
    */
   static bool isVirtualInterface(const QString &interfaceName);
+
+  // Interface eligibility shared by LAN discovery and the Quick address hint.
+  // Discovery additionally requires multicast; manual connections do not.
+  static bool isLanInterface(const QNetworkInterface &iface);
+  static QString primaryAddress(const QList<QNetworkInterface> &interfaces = QNetworkInterface::allInterfaces());
 
 Q_SIGNALS:
   /**

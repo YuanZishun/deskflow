@@ -60,6 +60,7 @@ private Q_SLOTS:
     const auto owner = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
     QVERIFY(QFile::setPermissions(previous, owner));
     QCOMPARE(macQuickProfilePath(executable, data), previous);
+    QCOMPARE(macQuickProfilePath("/Applications/DeskLink.app/Contents/MacOS", data), standard);
     QCOMPARE(macQuickProfilePath("/Applications/Deskflow.app/Contents/MacOS", data), standard);
     QVERIFY(QFile::setPermissions(previous, owner | QFile::WriteGroup));
     QCOMPARE(macQuickProfilePath(executable, data), standard);

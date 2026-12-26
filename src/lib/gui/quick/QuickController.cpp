@@ -295,6 +295,11 @@ QString QuickController::addresses() const
   return NetworkMonitor::validAddresses().join(" · ");
 }
 
+QString QuickController::primaryAddress() const
+{
+  return NetworkMonitor::primaryAddress();
+}
+
 QString QuickController::host() const
 {
   return Settings::value(Settings::Client::RemoteHost).toString();

@@ -25,6 +25,7 @@ class QuickController : public QObject
   Q_OBJECT
   Q_PROPERTY(QString localName READ localName NOTIFY changed)
   Q_PROPERTY(QString addresses READ addresses NOTIFY changed)
+  Q_PROPERTY(QString primaryAddress READ primaryAddress NOTIFY changed)
   Q_PROPERTY(QString host READ host NOTIFY changed)
   Q_PROPERTY(QString status READ status NOTIFY changed)
   Q_PROPERTY(bool running READ running NOTIFY changed)
@@ -89,6 +90,7 @@ public:
   }
   QString localName() const;
   QString addresses() const;
+  QString primaryAddress() const;
   QString host() const;
   QString status() const;
   bool running() const;

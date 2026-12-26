@@ -22,7 +22,7 @@ endif()
 
 install(PROGRAMS "${MY_DIR}/deskflow-quick" DESTINATION bin)
 install(FILES "${MY_DIR}/org.deskflow.quick.desktop" DESTINATION share/applications)
-install(FILES "${CMAKE_SOURCE_DIR}/src/lib/gui/quick/qml/assets/brand.svg"
+install(FILES "${CMAKE_SOURCE_DIR}/src/apps/res/DeskLink.svg"
         DESTINATION share/icons/hicolor/scalable/apps RENAME org.deskflow.quick.svg)
 install(CODE [[
   file(CREATE_LINK "../../share/deskflow-quick/deskflow/translations"
@@ -36,7 +36,7 @@ set(CPACK_RPM_PACKAGE_NAME "${CPACK_PACKAGE_NAME}")
 set(CPACK_RPM_FILE_NAME "RPM-DEFAULT")
 set(CPACK_RPM_PACKAGE_LICENSE "GPL-2.0-only WITH LicenseRef-OpenSSL-Exception AND (Apache-2.0 OR GPL-2.0-or-later)")
 set(CPACK_RPM_PACKAGE_GROUP "Applications/System")
-set(CPACK_RPM_PACKAGE_SUMMARY "Deskflow Quick with a separate test profile and classic UI fallback")
+set(CPACK_RPM_PACKAGE_SUMMARY "DeskLink, an unofficial Deskflow interface with an isolated profile and classic UI fallback")
 # The source snapshot does not include .git. Give each Actions build a newer
 # release even when the upstream project version has not changed.
 set(DESKFLOW_RPM_RELEASE "1" CACHE STRING "Numeric build and optional attempt number")
@@ -45,7 +45,7 @@ if(NOT DESKFLOW_RPM_RELEASE MATCHES "^[1-9][0-9]*([.][1-9][0-9]*)?$")
 endif()
 set(CPACK_RPM_PACKAGE_RELEASE "${DESKFLOW_RPM_RELEASE}.fc${fedora_version}")
 # QML import plugins and the SVG image loader are resolved at runtime.
-set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtbase-gui, qt6-qtdeclarative, qt6-qtsvg, qt6-qtwayland, google-noto-sans-cjk-vf-fonts, procps-ng")
+set(CPACK_RPM_PACKAGE_REQUIRES "avahi, qt6-qtbase-gui, qt6-qtdeclarative, qt6-qtsvg, qt6-qtwayland, google-noto-sans-cjk-vf-fonts, procps-ng")
 set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
     /usr/libexec /usr/share/applications /usr/share/doc /usr/share/icons
     /usr/share/icons/hicolor /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/apps)

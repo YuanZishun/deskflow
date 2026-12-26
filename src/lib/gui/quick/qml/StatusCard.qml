@@ -47,8 +47,10 @@ Rectangle {
                         return card.backend.error
                     if (!card.backend.running)
                         return qsTr("可共享本机键鼠，或连接另一台电脑。")
-                    return card.backend.server ? qsTr("本机地址  %1").arg(card.backend.addresses.split(" · ")[0] || "—")
-                                               : qsTr("目标地址  %1").arg(card.backend.host)
+                    if (!card.backend.server)
+                        return qsTr("目标地址  %1").arg(card.backend.host)
+                    return card.backend.primaryAddress ? qsTr("本机地址  %1").arg(card.backend.primaryAddress)
+                                                       : qsTr("暂无局域网 IPv4，请在「连接诊断」查看其他地址。")
                 }
                 lineHeight: 1.25
                 wrapMode: Text.Wrap

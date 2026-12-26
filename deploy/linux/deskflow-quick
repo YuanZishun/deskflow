@@ -14,11 +14,11 @@ case "${1:-}" in
   --quick-smoke-test)
     export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
     exec "$program" "$@" ;;
-  --help|--version) exec "$program" "$@" ;;
+  --help|--version) exec "$program" --quick "$@" ;;
 esac
 # Both packages use the same process identifiers, IPC and LAN service ports.
 if pgrep -u "$(id -u)" -x 'deskflow|deskflow-core' >/dev/null; then
-  echo 'Please exit the running Deskflow instance before opening Deskflow Quick.' >&2
+  echo 'Please exit the running Deskflow or DeskLink instance before opening DeskLink.' >&2
   exit 1
 fi
 if [[ ${1:-} == --widgets ]]; then
